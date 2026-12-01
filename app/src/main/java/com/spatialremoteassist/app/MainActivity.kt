@@ -34,6 +34,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(applicationContext)
+        val lastCrash = CrashLog.pending()
         enableEdgeToEdge()
         setContent {
             AssistTheme {
@@ -46,6 +48,29 @@ class MainActivity : ComponentActivity() {
                         Screen.REPLAY -> ReplayScreen(vm, onBack = { screen = Screen.HOME })
                         Screen.DASHBOARD -> SessionDashboardScreen(vm, onBack = { vm.leaveSession(); screen = Screen.HOME })
                         Screen.REPORTS -> ReportsScreen(vm, onBack = { screen = Screen.HOME })
+                    }
+                    // The app closed unexpectedly last time: offer to share what happened.
+                    var crash by rememberSaveable { mutableStateOf(lastCrash) }
+                    crash?.let { text ->
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { crash = null; CrashLog.clear() },
+                            title = { androidx.compose.material3.Text("The app closed unexpectedly") },
+                            text = { androidx.compose.material3.Text("Sorry about that. Share the error report so it can be fixed.\n\n" + text.lineSequence().drop(2).take(3).joinToString("\n")) },
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(onClick = {
+                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(android.content.Intent.EXTRA_SUBJECT, "BSG XR error report")
+                                        putExtra(android.content.Intent.EXTRA_TEXT, CrashLog.report())
+                                    }
+                                    startActivity(android.content.Intent.createChooser(send, "Share error report"))
+                                    crash = null; CrashLog.clear()
+                                }) { androidx.compose.material3.Text("Share report") }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(onClick = { crash = null; CrashLog.clear() }) { androidx.compose.material3.Text("Dismiss") }
+                            },
+                        )
                     }
                     // Expert: the technician closed the session and shared the resolution note.
                     val received by vm.receivedReport.collectAsState()

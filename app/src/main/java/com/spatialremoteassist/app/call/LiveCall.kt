@@ -79,6 +79,22 @@ class LiveCall(
     private val factory = Rtc.factory(appContext)
     private val worker = Executors.newSingleThreadExecutor()
     private val converting = AtomicBoolean(false)
+    private var frameCopy: ByteBuffer? = null
+
+    /**
+     * Every use of the WebRTC objects runs on this one thread, in order, and never after the call
+     * is closed: WebRTC callbacks arrive on its own threads, and touching a disposed connection
+     * from one of them crashes the app.
+     */
+    private val rtc = Executors.newSingleThreadExecutor { r -> Thread(r, "live-call") }
+    @Volatile private var closed = false
+
+    private fun onRtc(block: () -> Unit) {
+        if (closed) return
+        try {
+            rtc.execute { if (!closed) runCatching(block).onFailure { android.util.Log.w("LiveCall", "Call step failed", it) } }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { }
+    }
     private val pendingIce = ArrayList<IceCandidate>()
     private var remoteDescriptionSet = false
 
@@ -118,7 +134,7 @@ class LiveCall(
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
             override fun onIceCandidate(c: IceCandidate) {
-                signal(SessionMessage.RtcSignal(remoteId, RtcKind.ICE, c.sdp, c.sdpMid, c.sdpMLineIndex))
+                if (!closed) signal(SessionMessage.RtcSignal(remoteId, RtcKind.ICE, c.sdp, c.sdpMid, c.sdpMLineIndex))
             }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
             override fun onAddStream(stream: MediaStream) = Unit
@@ -126,10 +142,10 @@ class LiveCall(
             override fun onDataChannel(channel: DataChannel) { if (!sender) listen(channel) }
             override fun onRenegotiationNeeded() = Unit
             override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {
-                (receiver.track() as? VideoTrack)?.let { _remoteVideo.value = it }
+                if (!closed) (runCatching { receiver.track() }.getOrNull() as? VideoTrack)?.let { _remoteVideo.value = it }
             }
             override fun onTrack(transceiver: RtpTransceiver) {
-                (transceiver.receiver.track() as? VideoTrack)?.let { _remoteVideo.value = it }
+                if (!closed) (runCatching { transceiver.receiver.track() }.getOrNull() as? VideoTrack)?.let { _remoteVideo.value = it }
             }
         },
     ) ?: error("Couldn't create the video connection")
@@ -150,45 +166,51 @@ class LiveCall(
 
     fun setMuted(muted: Boolean) {
         _muted.value = muted
-        audioTrack?.setEnabled(!muted)
+        onRtc { audioTrack?.setEnabled(!muted) }
     }
 
     /** Owner only: sends an offer to [remoteId]. */
     fun start() {
         check(sender)
-        peer.createOffer(object : SdpAdapter() {
-            override fun onCreateSuccess(sdp: SessionDescription) {
-                peer.setLocalDescription(SdpAdapter(), sdp)
-                signal(SessionMessage.RtcSignal(remoteId, RtcKind.OFFER, sdp.description))
-            }
-        }, MediaConstraints())
-    }
-
-    fun onSignal(s: SessionMessage.RtcSignal) {
-        when (s.kind) {
-            RtcKind.OFFER -> peer.setRemoteDescription(object : SdpAdapter() {
-                override fun onSetSuccess() {
-                    flushIce()
-                    peer.createAnswer(object : SdpAdapter() {
-                        override fun onCreateSuccess(sdp: SessionDescription) {
-                            peer.setLocalDescription(SdpAdapter(), sdp)
-                            signal(SessionMessage.RtcSignal(remoteId, RtcKind.ANSWER, sdp.description))
-                        }
-                    }, MediaConstraints())
+        onRtc {
+            peer.createOffer(object : SdpAdapter() {
+                override fun onCreateSuccess(sdp: SessionDescription) = onRtc {
+                    peer.setLocalDescription(SdpAdapter(), sdp)
+                    signal(SessionMessage.RtcSignal(remoteId, RtcKind.OFFER, sdp.description))
                 }
-            }, SessionDescription(SessionDescription.Type.OFFER, s.sdp))
-            RtcKind.ANSWER -> peer.setRemoteDescription(object : SdpAdapter() {
-                override fun onSetSuccess() = flushIce()
-            }, SessionDescription(SessionDescription.Type.ANSWER, s.sdp))
-            RtcKind.ICE -> {
-                val c = IceCandidate(s.sdpMid, s.sdpMLineIndex, s.sdp)
-                synchronized(pendingIce) { if (remoteDescriptionSet) peer.addIceCandidate(c) else pendingIce += c }
-            }
-            RtcKind.HANGUP -> close(notify = false)
+            }, MediaConstraints())
         }
     }
 
-    private fun flushIce() = synchronized(pendingIce) {
+    fun onSignal(s: SessionMessage.RtcSignal) {
+        if (s.kind == RtcKind.HANGUP) { close(notify = false); return }
+        onRtc {
+            when (s.kind) {
+                RtcKind.OFFER -> peer.setRemoteDescription(object : SdpAdapter() {
+                    override fun onSetSuccess() = onRtc {
+                        flushIce()
+                        peer.createAnswer(object : SdpAdapter() {
+                            override fun onCreateSuccess(sdp: SessionDescription) = onRtc {
+                                peer.setLocalDescription(SdpAdapter(), sdp)
+                                signal(SessionMessage.RtcSignal(remoteId, RtcKind.ANSWER, sdp.description))
+                            }
+                        }, MediaConstraints())
+                    }
+                }, SessionDescription(SessionDescription.Type.OFFER, s.sdp))
+                RtcKind.ANSWER -> peer.setRemoteDescription(object : SdpAdapter() {
+                    override fun onSetSuccess() = onRtc { flushIce() }
+                }, SessionDescription(SessionDescription.Type.ANSWER, s.sdp))
+                RtcKind.ICE -> {
+                    val c = IceCandidate(s.sdpMid, s.sdpMLineIndex, s.sdp)
+                    if (remoteDescriptionSet) peer.addIceCandidate(c) else pendingIce += c
+                }
+                RtcKind.HANGUP -> Unit
+            }
+        }
+    }
+
+    /** Runs on the call thread only. */
+    private fun flushIce() {
         remoteDescriptionSet = true
         pendingIce.forEach { peer.addIceCandidate(it) }
         pendingIce.clear()
@@ -196,12 +218,16 @@ class LiveCall(
 
     /** Owner only: the AR view for the video. Drops frames while the previous one is still converting. */
     val frameSink = ArFrameSink { rgba, width, height, timestampNs ->
+        if (closed) return@ArFrameSink
         val observer = videoSource?.capturerObserver ?: return@ArFrameSink
         if (!converting.compareAndSet(false, true)) return@ArFrameSink
-        val copy = ByteBuffer.allocateDirect(rgba.remaining()).put(rgba).also { it.flip() }
-        worker.execute {
+        // One reusable copy: only one frame is ever in flight.
+        val copy = frameCopy?.takeIf { it.capacity() == rgba.remaining() }
+            ?: ByteBuffer.allocateDirect(rgba.remaining()).also { frameCopy = it }
+        copy.clear(); copy.put(rgba); copy.flip()
+        try { worker.execute {
             try {
-                if (videoSource == null) return@execute
+                if (closed || videoSource == null) return@execute
                 val i420 = JavaI420Buffer.allocate(width, height)
                 YuvHelper.ABGRToI420(
                     copy, width * 4,
@@ -217,15 +243,19 @@ class LiveCall(
             } finally {
                 converting.set(false)
             }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) {
+            converting.set(false) // the call just ended
         }
     }
 
     /** Owner only: AR labels for the expert's view. */
     fun sendOverlay(packet: OverlayPacket) {
-        val dc = dataChannel ?: return
-        if (dc.state() != DataChannel.State.OPEN) return
+        if (closed) return
         val bytes = packet.encode().toByteArray(StandardCharsets.UTF_8)
-        dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+        onRtc {
+            val dc = dataChannel ?: return@onRtc
+            if (dc.state() == DataChannel.State.OPEN) dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+        }
     }
 
     private fun listen(channel: DataChannel) {
@@ -240,20 +270,30 @@ class LiveCall(
     }
 
     fun close(notify: Boolean = true) {
-        if (_state.value == CallState.ENDED && videoSource == null && audioSource == null) return
-        if (notify) runCatching { signal(SessionMessage.RtcSignal(remoteId, RtcKind.HANGUP, "")) }
+        synchronized(this) {
+            if (closed) return
+            if (notify) runCatching { signal(SessionMessage.RtcSignal(remoteId, RtcKind.HANGUP, "")) }
+            closed = true
+        }
         _state.value = CallState.ENDED
         _remoteVideo.value = null
-        runCatching { dataChannel?.dispose() }
-        runCatching { peer.dispose() }
-        worker.shutdown()
-        runCatching { worker.awaitTermination(200, TimeUnit.MILLISECONDS) }
-        runCatching { videoSource?.dispose() }
-        runCatching { audioSource?.dispose() }
-        videoSource = null
-        audioSource = null
-        dataChannel = null
-        if (withAudio) useSpeakerphone(false)
+        // Tear down on the call thread, after anything already queued, once the last frame is done.
+        try {
+            rtc.execute {
+                worker.shutdown()
+                runCatching { worker.awaitTermination(1, TimeUnit.SECONDS) }
+                runCatching { dataChannel?.unregisterObserver() }
+                runCatching { dataChannel?.dispose() }
+                runCatching { peer.dispose() }
+                runCatching { videoSource?.dispose() }
+                runCatching { audioSource?.dispose() }
+                videoSource = null
+                audioSource = null
+                dataChannel = null
+                if (withAudio) runCatching { useSpeakerphone(false) }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { }
+        rtc.shutdown()
     }
 
     @Suppress("DEPRECATION")

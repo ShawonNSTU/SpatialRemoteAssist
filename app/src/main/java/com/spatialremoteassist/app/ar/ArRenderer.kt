@@ -38,6 +38,9 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
+/** Name of the printed robot marker in the AR image database. */
+const val MARKER_NAME = "robot"
+
 enum class TrackingUi { INITIALIZING, FIND_FLOOR, READY_TO_PLACE, SEARCHING, PLACED, LOST }
 
 /** What the Compose overlay needs from the last rendered frame, in surface pixels. */
@@ -90,7 +93,7 @@ class ArRenderer(
      * dragging) are taken at once.
      */
     private fun smoothedHome(a: Anchor): FloatArray {
-        val target = FloatArray(16).also { a.pose.toMatrix(it, 0) }
+        val target = homeTarget(a)
         val prev = smoothHome
         if (prev == null || aligning) { smoothHome = target; return target }
         val dx = target[12] - prev[12]; val dy = target[13] - prev[13]; val dz = target[14] - prev[14]
@@ -123,6 +126,63 @@ class ArRenderer(
         anchor = next
     }
     fun startAligning() { if (anchor != null) aligning = true }
+
+    // ---- printed marker on the robot's lid: exact position and front in about a second ----
+
+    /** True while the robot's frame comes from the marker (ARCore keeps that anchor on the image). */
+    @Volatile var lockedByMarker = false
+        private set
+    /** The technician moved the fit by hand after a marker lock: keep theirs. */
+    @Volatile private var markerOverride = false
+    private var markerFloorY: Float? = null
+
+    /** Robot frame (floor centre, +Z = front) for the current anchor. */
+    private fun homeTarget(a: Anchor): FloatArray {
+        val p = a.pose
+        if (!lockedByMarker) return FloatArray(16).also { p.toMatrix(it, 0) }
+        // The marker lies on the lid with its arrow (image -Z) pointing to the robot's front.
+        val f = p.rotateVector(floatArrayOf(0f, 0f, -1f))
+        val yaw = atan2(f[0], f[2])
+        val floorY = markerFloorY ?: (p.ty() - spec.topHeightM)
+        return ArMath.multiply(ArMath.translation(Vec3(p.tx(), floorY, p.tz())), ArMath.rotationY(yaw))
+    }
+
+    private fun checkMarker(frame: com.google.ar.core.Frame) {
+        if (drawVirtualRobot || markerOverride) return
+        val image = frame.getUpdatedTrackables(com.google.ar.core.AugmentedImage::class.java).firstOrNull {
+            it.name == MARKER_NAME && it.trackingState == TrackingState.TRACKING &&
+                it.trackingMethod == com.google.ar.core.AugmentedImage.TrackingMethod.FULL_TRACKING
+        } ?: return
+        val camY = frame.camera.pose.ty()
+        // Floor from a detected plane or the depth map, else the lid's known height.
+        val floor = floorHeight(camY) ?: finderFloorY
+        if (lockedByMarker && anchor != null) {
+            if (floor != null && markerFloorY != floor && kotlin.math.abs(image.centerPose.ty() - floor - spec.topHeightM) < 0.06f) markerFloorY = floor
+            return // ARCore keeps the image's anchor on the marker
+        }
+        val next = runCatching { image.createAnchor(image.centerPose) }.getOrNull() ?: return
+        anchor?.detach()
+        anchor = next
+        markerFloorY = floor?.takeIf { kotlin.math.abs(image.centerPose.ty() - it - spec.topHeightM) < 0.06f }
+        lockedByMarker = true
+        aligning = false
+        placedAutomatically = true
+        frontDetected = true
+        smoothHome = null
+        placeLock.reset(); healLock.reset()
+    }
+
+    /** Hand fitting after a marker lock: continue from where the marker put the robot. */
+    private fun detachFromMarker() {
+        val a = anchor ?: return
+        val home = homeTarget(a)
+        robotYaw = atan2(home[8], home[10])
+        val next = session.createAnchor(Pose(floatArrayOf(home[12], home[13], home[14]), RobotAlignment.yawQuat(robotYaw)))
+        a.detach()
+        anchor = next
+        lockedByMarker = false
+        markerOverride = true
+    }
 
     // ---- finding the real robot by itself (depth + the model's known shape) ----
 
@@ -377,6 +437,15 @@ class ArRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        // An error in one frame skips that frame; it must never close the app.
+        try { drawFrameSafely() } catch (t: Throwable) {
+            if (t is OutOfMemoryError) System.gc()
+            android.util.Log.e("ArRenderer", "Frame failed", t)
+            com.spatialremoteassist.app.CrashLog.note("AR frame", t)
+        }
+    }
+
+    private fun drawFrameSafely() {
         drawScene()
         snapshotRequest?.let { (file, done) ->
             snapshotRequest = null
@@ -406,6 +475,7 @@ class ArRenderer(
             anchor?.detach(); anchor = null; resetRequested = false; taps.clear(); driveDistance = 0f
             placeLock.reset(); healLock.reset(); manualMove = false; manualTurn = false
             placedAutomatically = false; frontDetected = false; aligning = false; smoothHome = null; searchStartNs = 0L
+            lockedByMarker = false; markerOverride = false; markerFloorY = null
         }
 
         if (camera.trackingState != TrackingState.TRACKING) {
@@ -426,7 +496,8 @@ class ArRenderer(
 
         taps.poll()?.let { (x, y) -> if (anchor == null) placeAnchor(frame, x, y) }
         applyAdjustments(frame)
-        if (canAutoFind) runFinder(frame)
+        runCatching { checkMarker(frame) }
+        if (canAutoFind && !lockedByMarker) runFinder(frame)
         attachToFloor(frame)
 
         val view = FloatArray(16).also { camera.getViewMatrix(it, 0) }
@@ -445,7 +516,7 @@ class ArRenderer(
             val r = sketchRequests.poll() ?: break
             // The expert saw the video a moment ago: use the camera pose from then.
             val pose = synchronized(poses) { poses[r.frameId] } ?: CameraPose(view, projection)
-            val homePose = a?.let { FloatArray(16).also { m -> it.pose.toMatrix(m, 0) } }
+            val homePose = a?.let { smoothHome ?: homeTarget(it) }
             // A drawing that can't be placed is reported, never allowed to stop the AR view.
             runCatching { pinSketch(frame, r, pose, homePose) }.onFailure {
                 android.util.Log.e("ArRenderer", "Couldn't pin drawing", it)
@@ -459,12 +530,14 @@ class ArRenderer(
             smoothHome = null
             meshProgram.depth = null
             drawSketches(viewProjection, view, seconds)
-            if (canAutoFind) {
-                drawCandidate(viewProjection, view, seconds)
+            if (!drawVirtualRobot) {
+                // Real robot: the marker locks it at once; depth (when the phone has it) finds an
+                // unmarked robot; a tap is always available.
+                if (canAutoFind) drawCandidate(viewProjection, view, seconds)
                 if (searchStartNs == 0L) searchStartNs = now
                 val hint = when {
                     placeLock.candidate != null -> "${spec.model} found · hold steady"
-                    now - searchStartNs > 7_000_000_000L -> "Can't see it yet: step back so the whole robot is in view, or tap its top"
+                    now - searchStartNs > 8_000_000_000L -> "No marker in view? Tap the middle of the robot's top"
                     else -> null
                 }
                 _overlay.value = OverlayFrame(TrackingUi.SEARCHING, hint)
@@ -743,8 +816,11 @@ class ArRenderer(
         val centre: Vec3 = if (!drawVirtualRobot) {
             // Real robot: the tap is on the robot's top, so meet the ray with the top's plane,
             // not the floor behind the robot.
-            val floorY = floorHeight(cam.ty()) ?: finderFloorY ?: return
             val (o, d) = screenRay(x, y) ?: return
+            // Floor from a plane or the depth map; failing that, what the tap hit is the lid.
+            val floorY = floorHeight(cam.ty()) ?: finderFloorY
+                ?: frame.hitTest(x, y).firstOrNull()?.hitPose?.ty()?.minus(spec.topHeightM)
+                ?: (cam.ty() - 1.0f) // last resort: the tablet held about a metre above the floor
             RobotAlignment.centreFromTap(o, d, floorY) ?: return
         } else {
             val hit = frame.hitTest(x, y).firstOrNull { h ->
@@ -765,6 +841,7 @@ class ArRenderer(
     /** Moves / rotates the anchored robot frame while the technician fits it to the real robot. */
     private fun applyAdjustments(frame: com.google.ar.core.Frame) {
         if (adjustments.isEmpty()) return
+        if (lockedByMarker) detachFromMarker()
         val a = anchor ?: run { adjustments.clear(); return }
         val v = lastView ?: return
         val p = lastProjection ?: return
@@ -831,6 +908,14 @@ class ArRenderer(
                 val m = FloatArray(16).also { x -> Matrix.multiplyMM(x, 0, viewProjection, 0, model, 0) }
                 val c = if (part in faultParts) floatArrayOf(1f, 0.42f, 0.37f) else floatArrayOf(1f, 0.77f, 0.42f)
                 meshProgram.draw(ring, m, model, c, 0.9f - 0.4f * pulse, flat = true, view = view)
+                // A 3D arrow bobbing above the part to work on: "here".
+                val pinMesh = pin
+                if (part in faultParts && pinMesh != null) {
+                    val bob = 0.045f + 0.018f * sin(seconds * 3.2f)
+                    val pinModel = ArMath.translation(Vec3(w.x, w.y + bob, w.z))
+                    val pm = FloatArray(16).also { x -> Matrix.multiplyMM(x, 0, viewProjection, 0, pinModel, 0) }
+                    meshProgram.draw(pinMesh, pm, pinModel, c, 0.95f, flat = true, view = view)
+                }
             }
         }
         blend(false)

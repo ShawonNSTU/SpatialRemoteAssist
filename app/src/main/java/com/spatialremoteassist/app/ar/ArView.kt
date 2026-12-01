@@ -74,6 +74,8 @@ fun rememberArSession(cameraGranted: Boolean): ArAvailability {
                             // Depth lets drawings land on any object and real things hide virtual ones.
                             depthMode = if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) Config.DepthMode.AUTOMATIC
                             else Config.DepthMode.DISABLED
+                            // The printed marker on the robot's lid (docs/marker): 8 cm wide.
+                            markerDatabase(context, session)?.let { augmentedImageDatabase = it }
                         },
                     )
                     ArAvailability.Ready(session)
@@ -92,6 +94,14 @@ fun rememberArSession(cameraGranted: Boolean): ArAvailability {
     }
     return availability
 }
+
+/** The robot marker image, for ARCore to find; null if it can't be loaded (the app then works without it). */
+private fun markerDatabase(context: Context, session: Session): com.google.ar.core.AugmentedImageDatabase? = runCatching {
+    val bitmap = context.assets.open("robot_marker.png").use {
+        android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888 })
+    } ?: return null
+    com.google.ar.core.AugmentedImageDatabase(session).apply { addImage(MARKER_NAME, bitmap, 0.08f) }
+}.onFailure { android.util.Log.w("ArView", "Marker not loaded", it) }.getOrNull()
 
 /** Camera view with the robot drawn in AR. Pauses and resumes with the screen's lifecycle. */
 @Composable

@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Lock
@@ -117,7 +118,9 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
         (ar as? ArAvailability.Ready)?.let { ArRenderer(it.session, virtualModel) { displayRotation(context) } }
     }
     LaunchedEffect(renderer, virtualModel) { renderer?.drawVirtualRobot = virtualModel }
-    var glView by remember { mutableStateOf<android.view.View?>(null) }
+    var glView by remember { mutableStateOf<android.view.SurfaceView?>(null) }
+    val screenDensity = androidx.compose.ui.platform.LocalDensity.current.density
+    val streamLabels = remember { StreamLabels(screenDensity) }
     var sheetPx by remember { mutableStateOf(0) }
 
     val parts = diagnosis?.parts.orEmpty()
@@ -152,7 +155,7 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
         // The snapshot is the screen exactly as the technician sees it, labels included.
         snapshotScope.launch {
             if (v != null) {
-                val bmp = kotlinx.coroutines.withTimeoutOrNull(2_500) { com.spatialremoteassist.app.ar.ScreenCapture().let { c -> c.still(v).also { c.release() } } }
+                val bmp = kotlinx.coroutines.withTimeoutOrNull(2_500) { com.spatialremoteassist.app.ar.ScreenCapture().let { c -> c.still(v, decorate = streamLabels::paint).also { c.release() } } }
                 if (bmp != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching { vm.snapshotFileFor(id).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
                 }
@@ -199,9 +202,19 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         onTap = renderer::onTap,
                         onTransform = renderer::adjust,
                         onSize = { overlaySize = it },
+                        stream = streamLabels,
                     )
-                    if (overlay.tracking == TrackingUi.SEARCHING) ScanReticle(found = overlay.hint?.contains("found") == true)
-                    LiveCallBridge(vm, renderer, packet, glView)
+                    if (overlay.tracking == TrackingUi.SEARCHING) {
+                        ScanReticle(found = overlay.hint?.contains("found") == true)
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        Column(
+                            Modifier.align(Alignment.TopEnd).padding(top = 132.dp, end = 14.dp),
+                            horizontalAlignment = Alignment.End,
+                        ) {
+                            GlassIconButton(Icons.Filled.Share, "Print the robot marker", { shareMarker(ctx) })
+                        }
+                    }
+                    LiveCallBridge(vm, renderer, packet, glView, streamLabels)
                     Column(
                         Modifier.align(Alignment.TopEnd).padding(top = 132.dp, end = 14.dp),
                         horizontalAlignment = Alignment.End,
@@ -330,7 +343,7 @@ fun overlayLabels(
         TrackingUi.INITIALIZING -> frame.hint ?: "Move the phone slowly to start tracking"
         TrackingUi.FIND_FLOOR -> "Point at the floor around the robot and move slowly"
         TrackingUi.READY_TO_PLACE -> if (isVirtual) "Tap the floor where the robot should be" else "Tap the middle of the robot's top"
-        TrackingUi.SEARCHING -> frame.hint ?: "Point the camera at the robot · it's found automatically"
+        TrackingUi.SEARCHING -> frame.hint ?: "Point at the robot · it locks on to the marker on its lid"
         TrackingUi.LOST -> frame.hint ?: "Tracking lost. Point back at the robot."
         TrackingUi.PLACED -> when {
             frame.flipping -> "Turning the robot over…"
@@ -389,6 +402,7 @@ private fun ArOverlay(
     onTap: (Float, Float) -> Unit,
     onTransform: (Float, Float, Float) -> Unit,
     onSize: (IntSize) -> Unit,
+    stream: StreamLabels? = null,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
@@ -428,6 +442,9 @@ private fun ArOverlay(
             slots.clear(); placed.forEach { slots[it.key] = it.slot }
             val byKey = packet.labels.associateBy { it.key }
             val widths = items.associate { it.key to it.width }
+            stream?.labels = placed.mapNotNull { pl ->
+                byKey[pl.key]?.let { l -> PaintLabel(l.text, l.colorArgb.toInt(), l.strong, pl.x, pl.y, widths[pl.key] ?: 0f, hPx, pl.anchorX, pl.anchorY) }
+            }
             Canvas(Modifier.fillMaxSize()) {
                 placed.forEach { pl ->
                     val l = byKey[pl.key] ?: return@forEach
@@ -668,7 +685,7 @@ private fun FixSheet(vm: AssistViewModel, f: GuidedFixState) {
  * each streamed frame, and turns the expert's taps and drawings into marks in the room.
  */
 @Composable
-private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: OverlayPacket, view: android.view.View?) {
+private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: OverlayPacket, view: android.view.SurfaceView?, labels: StreamLabels) {
     val call by vm.call.collectAsState()
     val latest = androidx.compose.runtime.rememberUpdatedState(packet)
     DisposableEffect(renderer, call) {
@@ -685,7 +702,7 @@ private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: Ov
         try {
             while (true) {
                 val started = System.nanoTime()
-                capture.capture(v)?.let { (buf, w, h) ->
+                capture.capture(v, decorate = labels::paint)?.let { (buf, w, h) ->
                     val id = renderer.markVideoFrame()
                     val status = latest.value.status
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {

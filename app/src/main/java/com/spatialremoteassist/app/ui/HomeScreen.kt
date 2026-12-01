@@ -261,11 +261,14 @@ private fun ArModePicker(vm: AssistViewModel) {
                 "AR MODE", color = Palette.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                 letterSpacing = 1.4.sp, modifier = Modifier.weight(1f),
             )
-            Text(if (model) "No robot needed" else "Tap the robot's top, then fit", color = Palette.Faint, fontSize = 12.sp)
+            Text(if (model) "No robot needed" else "Locks on to the marker on the robot", color = Palette.Faint, fontSize = 12.sp)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Chip("Real robot", !model) { vm.setVirtualModel(false) }
             Chip("3D model", model) { vm.setVirtualModel(true) }
+            Spacer(Modifier.weight(1f))
+            if (!model) Chip("Print marker", false) { shareMarker(context) }
         }
     }
 }
