@@ -173,6 +173,10 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     val packet = overlayLabels(overlay, parts, annotations, fix, vm.deviceMode == DeviceMode.VIRTUAL, overlaySize.width, overlaySize.height, hud)
                     ArOverlay(packet, onTap = renderer::onTap, onSize = { overlaySize = it })
                     LiveCallBridge(vm, renderer, packet)
+                    if (renderer.depthActive) {
+                        Pill("Depth on: real objects hide virtual ones", Palette.Accent,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 60.dp, end = 12.dp))
+                    }
                     if (overlay.tracking == TrackingUi.PLACED) {
                         IconButton(
                             onClick = renderer::reset,
@@ -435,6 +439,7 @@ private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: Ov
         renderer.frameSink = call?.frameSink
         renderer.onMark = { point, label -> vm.markOnRobot(point, label) }
         renderer.onSketch = { sketch -> vm.placeSketch(sketch) }
+        renderer.onSketchMissed = { android.os.Handler(android.os.Looper.getMainLooper()).post { vm.sketchMissed() } }
         onDispose { renderer.frameSink = null }
     }
     LaunchedEffect(call) {

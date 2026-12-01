@@ -55,10 +55,14 @@ fun rememberArSession(cameraGranted: Boolean): ArAvailability {
                     val session = Session(context)
                     session.configure(
                         Config(session).apply {
-                            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
                             updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                             focusMode = Config.FocusMode.AUTO
                             lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+                            // Floors and tables for the robot; walls too, so the expert can mark them.
+                            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                            // Depth lets drawings land on any object and real things hide virtual ones.
+                            depthMode = if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) Config.DepthMode.AUTOMATIC
+                            else Config.DepthMode.DISABLED
                         },
                     )
                     ArAvailability.Ready(session)

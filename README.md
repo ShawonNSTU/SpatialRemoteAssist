@@ -34,6 +34,16 @@ Saved notes are under **Service reports** on the technician's home screen.
 
 **Tip for a convincing demo:** put a real cable or sock on the floor about 40–50 cm from where you'll place the robot, and place the robot so the object lies on its red path, between the robot and you. The robot faces the camera when placed.
 
+## Spatial AR
+
+The PoC anchors everything in the real room with ARCore, not on the screen:
+
+- **World anchors on real surfaces.** An expert drawing is cast from the camera pose of the exact video frame the expert saw. It's tested against ARCore's model of the room: floor, tables and walls (horizontal and vertical planes), depth points on any object when the phone supports the Depth API, and feature points. An ARCore **Anchor** is created where it lands, and ARCore keeps refining it as tracking improves, so the mark stays put as the technician walks around.
+- **Aligned to the surface.** Each anchor's +Y is the surface normal, so a circle lies flat on the floor, on a table or upright on a wall, and the "look here" marker stands off the surface.
+- **No robot needed for marking.** Drawings work before the robot is placed. If nothing is recognised under a drawing, it falls back to the floor under the robot; if that isn't there either, the technician is asked to scan the area.
+- **Depth occlusion.** On phones with ARCore depth, real objects in front hide the virtual robot, its path and the drawings, so they look like part of the room. The AR screen shows "Depth on" when it's active.
+- **Shared spatial session.** Drawings are stored in their anchor's frame and shared through the session (undo, clear, resolution note); the expert sees them pinned in the live video.
+
 ## What's in the POC
 
 | Feature | Where |
@@ -113,11 +123,11 @@ Host the relay (`./gradlew :relay:run`, or deploy it to any server on port 8080)
 ./gradlew test :app:lintOwnerDebug :app:lintExpertDebug
 ```
 
-- **core (32 tests):** the hotel story (obstacle diagnosis, clear-and-restart, restart refused while blocked, choosing scenarios, circles and arrows pinned to the floor and robot, sharing and undoing drawings, the resolution note); the virtual robot's REST shapes and behaviour, diagnosis for every fault, the sound classifier, a full guided fix on the virtual robot, the escalate-to-expert path, AR projection and flip maths, turning a tap on the video into a spot on the robot, stuck-spot clustering, and the session protocol.
+- **core (33 tests):** the hotel story (obstacle diagnosis, clear-and-restart, restart refused while blocked, choosing scenarios, circles and arrows pinned to the floor and robot, an upright circle on a wall and arrow tips landing on real objects, sharing and undoing drawings, the resolution note); the virtual robot's REST shapes and behaviour, diagnosis for every fault, the sound classifier, a full guided fix on the virtual robot, the escalate-to-expert path, AR projection and flip maths, turning a tap on the video into a spot on the robot, stuck-spot clustering, and the session protocol.
 - **relay (3 tests):** rooms, broadcast, the relay overriding a spoofed sender, state sync for late joiners, and rejecting connections that don't join first.
 - **app (6 tests, run for both apps):** the real-mode SmartThings transport against a mock server; phone, tablet and expert linked through the session hosted inside the owner app; unknown codes refused; video-call signals delivered only to the addressed device; the cloud relay path; the AR flip display; and the POWERbot model's dimensions.
 
-What isn't covered by automated tests: the ARCore camera and rendering, the WebRTC video and voice, and finding sessions on Wi-Fi. That code compiles and passes lint, but it needs a run on real devices.
+What isn't covered by automated tests: the ARCore camera, hit tests, anchors and depth occlusion, the WebRTC video and voice, and finding sessions on Wi-Fi. That code compiles and passes lint, but it needs a run on real devices.
 
 ## Next steps
 

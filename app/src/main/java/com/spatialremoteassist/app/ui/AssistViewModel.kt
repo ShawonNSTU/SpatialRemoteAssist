@@ -399,13 +399,20 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     fun placeSketch(sketch: Sketch) {
         val author = sketchAuthors.remove(sketch.id) ?: ""
         _session.value?.send(SessionMessage.SketchPlaced(sketch.copy(authorId = author)))
-        val where = if (sketch.points.all { it.y < 0.02f }) "on the floor near the robot" else "on the robot"
+        val where = "on ${sketch.surface.ifBlank { "the floor" }}"
         val what = when (sketch.kind) {
             SketchKind.CIRCLE -> "circled an area"
             SketchKind.ARROW -> "drew an arrow"
             SketchKind.FREEHAND -> "drew a mark"
         }
         log("Expert $what $where")
+    }
+
+    /** The phone couldn't find a real surface under an expert's drawing. */
+    fun sketchMissed() {
+        val text = "Couldn't pin that drawing: no surface found there yet. Move the phone slowly over the area."
+        _lastResult.value = text
+        _session.value?.send(SessionMessage.Chat(text))
     }
 
     /** Expert: remove their most recent drawing. */

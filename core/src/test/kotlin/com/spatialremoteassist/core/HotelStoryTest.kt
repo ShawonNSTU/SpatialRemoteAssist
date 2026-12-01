@@ -139,6 +139,33 @@ class HotelStoryTest {
     }
 
     @Test
+    fun `a circle drawn on a wall stands upright on the wall`() {
+        // Camera at head height looking straight at a wall 2 m away (wall plane z = 2, facing the camera).
+        val cam = CameraPose(lookAt(Vec3(0f, 1.5f, 0f), Vec3(0f, 1.5f, 2f)), perspective(60.0, 0.5f))
+        // Surface anchor where the centre ray meets the wall: +Y of its frame is the wall normal (-Z).
+        val anchor = floatArrayOf(
+            1f, 0f, 0f, 0f, // X axis
+            0f, 0f, -1f, 0f, // Y axis = normal, towards the camera
+            0f, 1f, 0f, 0f, // Z axis
+            0f, 1.5f, 2f, 1f, // origin on the wall
+        )
+        val centreRay = assertNotNull(Sketching.worldRay(ScreenPt(0.5f, 0.5f), cam))
+        val edgeWorld = Vec3(0.3f, 1.5f, 2f)
+        val sp = ArMath.project(edgeWorld, cam.view, cam.projection, 1000, 2000)
+        val edgeRay = assertNotNull(Sketching.worldRay(ScreenPt(sp.x / 1000f, sp.y / 2000f), cam))
+        val ring = assertNotNull(Sketching.onSurface(SketchKind.CIRCLE, listOf(centreRay, edgeRay), anchor) { null })
+        ring.forEach { local ->
+            val w = ArMath.multiplyPoint(anchor, local)
+            assertTrue(abs(w[2] - (2f - 0.004f)) < 1e-3f, "on the wall, just in front: z=${w[2]}")
+            assertTrue(abs(hypot(w[0], w[1] - 1.5f) - 0.3f) < 0.01f, "upright circle of 30 cm")
+        }
+        // Real-geometry hits win over the anchor plane (e.g. the arrow tip lands on an object in front of the wall).
+        val arrow = assertNotNull(Sketching.onSurface(SketchKind.ARROW, listOf(centreRay, edgeRay), anchor) { Vec3(0.3f, 1.5f, 1.8f) })
+        val tip = ArMath.multiplyPoint(anchor, arrow[1])
+        assertTrue(abs(tip[2] - (1.8f - 0.004f)) < 1e-3f, "tip on the object: z=${tip[2]}")
+    }
+
+    @Test
     fun `sketches are shared, undone and cleared through the session`() {
         val sk = Sketch("s1", "expert", SketchKind.CIRCLE, Sketching.circle(Vec3(0f, 0f, 0.5f), 0.2f), 0xFFFF4D4DL)
         val e = SessionCodec.decode(SessionCodec.encode(Envelope("phone", 1, SessionMessage.SketchPlaced(sk))))

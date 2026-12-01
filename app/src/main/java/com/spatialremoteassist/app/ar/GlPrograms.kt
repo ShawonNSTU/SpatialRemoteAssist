@@ -295,6 +295,9 @@ internal object RobotGeometry {
  * Mode 1 draws the soft floor shadow instead.
  */
 internal class MeshProgram {
+    /** Real-scene depth for occlusion, when the phone supports it. */
+    var depth: DepthOcclusion? = null
+    private val IDENTITY = FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f }
     private var program = 0
     private var aPos = 0
     private var aNormal = 0
@@ -305,15 +308,18 @@ internal class MeshProgram {
             """
             uniform mat4 u_Mvp;
             uniform mat4 u_Model;
+            uniform mat4 u_View;
             attribute vec4 a_Position;
             attribute vec3 a_Normal;
             varying vec3 v_Normal;
             varying vec3 v_World;
             varying vec3 v_Local;
+            varying float v_ViewZ;
             void main() {
                 v_Normal = normalize((u_Model * vec4(a_Normal, 0.0)).xyz);
                 v_World = (u_Model * a_Position).xyz;
                 v_Local = a_Position.xyz;
+                v_ViewZ = -(u_View * u_Model * a_Position).z;
                 gl_Position = u_Mvp * a_Position;
             }
             """.trimIndent(),
@@ -330,20 +336,40 @@ internal class MeshProgram {
             uniform float u_Shininess;
             uniform float u_Brushed;
             uniform float u_Mode;
+            uniform sampler2D u_Depth;
+            uniform mat3 u_DepthUv;
+            uniform float u_UseDepth;
+            uniform vec2 u_Viewport;
             varying vec3 v_Normal;
             varying vec3 v_World;
             varying vec3 v_Local;
+            varying float v_ViewZ;
+
+            // How much of this fragment is in front of the real scene (1) or behind it (0).
+            float visibility() {
+                if (u_UseDepth < 0.5) return 1.0;
+                vec2 ndc = gl_FragCoord.xy / u_Viewport * 2.0 - 1.0;
+                vec2 uv = (u_DepthUv * vec3(ndc, 1.0)).xy;
+                vec2 t = texture2D(u_Depth, uv).rg;
+                float realM = dot(t, vec2(255.0, 256.0 * 255.0)) / 1000.0;
+                if (realM <= 0.0) return 1.0;
+                // 3 cm of slack so drawings lying on the floor do not flicker with depth noise.
+                return clamp((realM - v_ViewZ + 0.03) / 0.06 + 1.0, 0.0, 1.0);
+            }
+
             void main() {
+                float vis = visibility();
                 if (u_Mode > 1.5) {
-                    gl_FragColor = u_Color;
+                    gl_FragColor = vec4(u_Color.rgb, u_Color.a * vis);
                     return;
                 }
                 if (u_Mode > 0.5) {
                     float d = length(v_Local.xz) / 0.26;
                     float a = 0.55 * (1.0 - smoothstep(0.55, 1.0, d));
-                    gl_FragColor = vec4(0.0, 0.0, 0.0, a * u_Color.a);
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, a * u_Color.a * vis);
                     return;
                 }
+                if (vis < 0.5) discard;
                 vec3 n = normalize(v_Normal);
                 vec3 l = normalize(vec3(0.35, 1.0, 0.45));
                 vec3 v = normalize(u_Eye - v_World);
@@ -363,13 +389,15 @@ internal class MeshProgram {
         )
         aPos = GLES20.glGetAttribLocation(program, "a_Position")
         aNormal = GLES20.glGetAttribLocation(program, "a_Normal")
-        listOf("u_Mvp", "u_Model", "u_Color", "u_Eye", "u_Light", "u_Specular", "u_Shininess", "u_Brushed", "u_Mode")
+        listOf("u_Mvp", "u_Model", "u_View", "u_Color", "u_Eye", "u_Light", "u_Specular", "u_Shininess", "u_Brushed", "u_Mode",
+            "u_Depth", "u_DepthUv", "u_UseDepth", "u_Viewport")
             .forEach { u[it] = GLES20.glGetUniformLocation(program, it) }
     }
 
     fun draw(
         mesh: Mesh, mvp: FloatArray, model: FloatArray, color: FloatArray, alpha: Float,
         eye: FloatArray = floatArrayOf(0f, 0f, 0f), light: Float = 1f, shadow: Boolean = false, flat: Boolean = false,
+        view: FloatArray? = null,
     ) {
         GLES20.glUseProgram(program)
         GLES20.glUniformMatrix4fv(u.getValue("u_Mvp"), 1, false, mvp, 0)
@@ -381,6 +409,20 @@ internal class MeshProgram {
         GLES20.glUniform1f(u.getValue("u_Shininess"), mesh.material.shininess)
         GLES20.glUniform1f(u.getValue("u_Brushed"), if (mesh.material.brushed) 1f else 0f)
         GLES20.glUniform1f(u.getValue("u_Mode"), if (flat) 2f else if (shadow) 1f else 0f)
+        val d = depth
+        if (view != null && d != null && d.available) {
+            GLES20.glUniformMatrix4fv(u.getValue("u_View"), 1, false, view, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, d.textureId)
+            GLES20.glUniform1i(u.getValue("u_Depth"), 1)
+            GLES20.glUniformMatrix3fv(u.getValue("u_DepthUv"), 1, false, d.uvTransform, 0)
+            GLES20.glUniform2f(u.getValue("u_Viewport"), d.viewportW.toFloat(), d.viewportH.toFloat())
+            GLES20.glUniform1f(u.getValue("u_UseDepth"), 1f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        } else {
+            GLES20.glUniformMatrix4fv(u.getValue("u_View"), 1, false, IDENTITY, 0)
+            GLES20.glUniform1f(u.getValue("u_UseDepth"), 0f)
+        }
         GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, mesh.positions)
         GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, 0, mesh.normals)
         GLES20.glEnableVertexAttribArray(aPos)
@@ -388,5 +430,83 @@ internal class MeshProgram {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, mesh.vertexCount)
         GLES20.glDisableVertexAttribArray(aPos)
         GLES20.glDisableVertexAttribArray(aNormal)
+    }
+}
+
+/**
+ * The phone's live depth map (ARCore Depth API) as a texture, so the robot, its path and the
+ * expert's drawings are hidden behind real objects that are in front of them.
+ */
+internal class DepthOcclusion {
+    var textureId = 0
+        private set
+    @Volatile var available = false
+        private set
+    val uvTransform = FloatArray(9)
+    var viewportW = 1
+        private set
+    var viewportH = 1
+        private set
+    private var packed: java.nio.ByteBuffer? = null
+
+    fun create() {
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        textureId = ids[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+        available = false
+    }
+
+    fun viewport(w: Int, h: Int) { viewportW = w; viewportH = h }
+
+    fun update(frame: com.google.ar.core.Frame, session: com.google.ar.core.Session) {
+        if (textureId == 0 || session.config.depthMode == com.google.ar.core.Config.DepthMode.DISABLED) return
+        val image = try {
+            frame.acquireDepthImage16Bits()
+        } catch (e: com.google.ar.core.exceptions.NotYetAvailableException) {
+            return
+        } catch (e: Exception) {
+            return
+        }
+        image.use { img ->
+            val plane = img.planes[0]
+            val w = img.width
+            val h = img.height
+            val src = plane.buffer
+            val data = if (plane.rowStride == w * 2) src else {
+                val out = packed?.takeIf { it.capacity() >= w * h * 2 }
+                    ?: java.nio.ByteBuffer.allocateDirect(w * h * 2).also { packed = it }
+                out.clear()
+                for (row in 0 until h) {
+                    src.position(row * plane.rowStride)
+                    val slice = src.slice()
+                    slice.limit(w * 2)
+                    out.put(slice)
+                }
+                out.flip()
+                out
+            }
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+            GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, android.opengl.GLES30.GL_RG8, w, h, 0,
+                android.opengl.GLES30.GL_RG, GLES20.GL_UNSIGNED_BYTE, data,
+            )
+        }
+        // Map screen NDC to depth-image UV the same way the camera image is mapped.
+        val basis = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
+        val t = FloatArray(6)
+        frame.transformCoordinates2d(
+            com.google.ar.core.Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, basis,
+            com.google.ar.core.Coordinates2d.TEXTURE_NORMALIZED, t,
+        )
+        uvTransform[0] = t[2] - t[0]; uvTransform[1] = t[3] - t[1]; uvTransform[2] = 0f
+        uvTransform[3] = t[4] - t[0]; uvTransform[4] = t[5] - t[1]; uvTransform[5] = 0f
+        uvTransform[6] = t[0]; uvTransform[7] = t[1]; uvTransform[8] = 1f
+        available = true
     }
 }

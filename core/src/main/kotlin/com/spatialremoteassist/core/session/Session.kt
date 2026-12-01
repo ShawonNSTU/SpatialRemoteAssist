@@ -46,9 +46,9 @@ enum class SketchKind { CIRCLE, ARROW, FREEHAND }
 data class ScreenPt(val u: Float, val v: Float)
 
 /**
- * A drawing pinned in the room. Points are in the robot's floor-anchor frame (metres, +Y up,
- * origin where the robot was placed), so the drawing stays on the floor or on the robot's top
- * however the phone moves. For an arrow, the points are its tail and tip.
+ * A drawing pinned in the room. Points are in the local frame of the drawing's own ARCore
+ * anchor on the real surface it was drawn on (metres, +Y = surface normal), so it stays on the
+ * floor, wall or object however the phone moves. For an arrow, the points are its tail and tip.
  */
 @Serializable
 data class Sketch(
@@ -57,6 +57,8 @@ data class Sketch(
     val kind: SketchKind,
     val points: List<Vec3>,
     val colorArgb: Long,
+    /** What it was drawn on, e.g. "the floor", "a wall", "an object". */
+    val surface: String = "",
 )
 
 /** End-of-session record the technician saves and shares (step 8 of the demo). */

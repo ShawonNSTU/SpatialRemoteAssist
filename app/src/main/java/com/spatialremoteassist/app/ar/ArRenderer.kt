@@ -87,8 +87,9 @@ class ArRenderer(
     /** Called on the GL thread with a drawing the phone pinned in the room. */
     @Volatile var onSketch: ((Sketch) -> Unit)? = null
     private val sketchRequests = ConcurrentLinkedQueue<SessionMessage.SketchRequest>()
-    private var sketchMeshesFor: List<Sketch>? = null
-    private var sketchMeshes: List<Pair<Sketch, List<Mesh>>> = emptyList()
+    private val depth = DepthOcclusion()
+    /** True when the phone measures depth, so real objects hide the robot and drawings behind them. */
+    val depthActive: Boolean get() = depth.available
     private var pin: Mesh? = null
     /** Camera poses of recent video frames, so a drawing uses the view the expert actually saw. */
     private val poses = object : LinkedHashMap<Long, CameraPose>() {
@@ -146,13 +147,15 @@ class ArRenderer(
         val lifted = RobotPath.points.map { it.copy(y = 0.003f) }
         pathMesh = RobotGeometry.ribbon(lifted, 0.035f, dash = 0.06f)
         pathGlow = RobotGeometry.ribbon(lifted, 0.09f)
-        sketchMeshesFor = null
+        depth.create()
+        meshProgram.depth = depth
         session.setCameraTextureName(background.textureId)
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
         width = w; height = h
         GLES20.glViewport(0, 0, w, h)
+        depth.viewport(w, h)
         session.setDisplayGeometry(displayRotation(), w, h)
     }
 
@@ -211,16 +214,30 @@ class ArRenderer(
         val view = FloatArray(16).also { camera.getViewMatrix(it, 0) }
         val projection = FloatArray(16).also { camera.getProjectionMatrix(it, 0, 0.05f, 30f) }
         lastView = view; lastProjection = projection
+        val now = System.nanoTime()
+        val dt = if (lastFrameNs == 0L) 0f else (now - lastFrameNs) / 1e9f
+        lastFrameNs = now
+        val seconds = now / 1e9f
+        val viewProjection = FloatArray(16).also { Matrix.multiplyMM(it, 0, projection, 0, view, 0) }
+        depth.update(frame, session)
+
+        // Expert drawings are pinned to the real room, robot placed or not.
         val a = anchor?.takeIf { it.trackingState == TrackingState.TRACKING }
+        while (true) {
+            val r = sketchRequests.poll() ?: break
+            // The expert saw the video a moment ago: use the camera pose from then.
+            val pose = poses[r.frameId - 1] ?: poses[r.frameId] ?: CameraPose(view, projection)
+            val homePose = a?.let { FloatArray(16).also { m -> it.pose.toMatrix(m, 0) } }
+            pinSketch(frame, r, pose, homePose)
+        }
+
         if (a == null) {
+            drawSketches(viewProjection, view, seconds)
             _overlay.value = OverlayFrame(if (floorFound) TrackingUi.READY_TO_PLACE else TrackingUi.FIND_FLOOR)
             return
         }
 
         // Animate turning the robot over.
-        val now = System.nanoTime()
-        val dt = if (lastFrameNs == 0L) 0f else (now - lastFrameNs) / 1e9f
-        lastFrameNs = now
         val target = if (targetOrientation == RobotOrientation.FLIPPED) PI.toFloat() else 0f
         val step = PI.toFloat() * dt / 0.9f
         flipAngle = if (abs(target - flipAngle) <= step) target else flipAngle + step * Math.signum(target - flipAngle)
@@ -237,12 +254,10 @@ class ArRenderer(
             anchorMatrix,
             ArMath.multiply(ArMath.translation(Vec3(0f, h / 2, 0f)), ArMath.multiply(ArMath.rotationZ(flipAngle), ArMath.translation(Vec3(0f, -h / 2, 0f)))),
         )
-        val viewProjection = FloatArray(16).also { Matrix.multiplyMM(it, 0, projection, 0, view, 0) }
         val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
 
         val homeMvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, home, 0) }
-        val seconds = now / 1e9f
-        if (showPath && drawVirtualRobot) drawPath(homeMvp, home, seconds)
+        if (showPath && drawVirtualRobot) drawPath(homeMvp, home, seconds, view)
 
         if (drawVirtualRobot) {
             // Match the room's brightness so the model doesn't glow in a dim room.
@@ -256,7 +271,7 @@ class ArRenderer(
                 GLES20.glEnable(GLES20.GL_BLEND)
                 GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                 GLES20.glDepthMask(false)
-                meshProgram.draw(sm, shadowMvp, anchorMatrix, sm.color, 1f, shadow = true)
+                meshProgram.draw(sm, shadowMvp, anchorMatrix, sm.color, 1f, shadow = true, view = view)
                 GLES20.glDepthMask(true)
                 GLES20.glDisable(GLES20.GL_BLEND)
             }
@@ -268,7 +283,7 @@ class ArRenderer(
                     in warnParts -> mix(mesh.color, floatArrayOf(1f, 0.77f, 0.42f), 0.6f)
                     else -> mesh.color
                 }
-                meshProgram.draw(mesh, mvp, model, color, 1f, eye, light)
+                meshProgram.draw(mesh, mvp, model, color, 1f, eye, light, view = view)
             }
         } else {
             ring?.let { r ->
@@ -280,18 +295,9 @@ class ArRenderer(
             }
         }
 
-        drawSketches(homeMvp, viewProjection, home, seconds)
+        drawSketches(viewProjection, view, seconds)
 
         val orientation = targetOrientation
-        while (true) {
-            val r = sketchRequests.poll() ?: break
-            if (flipping) continue
-            // The expert saw the video a moment ago: use the camera pose from then.
-            val pose = poses[r.frameId - 1] ?: poses[r.frameId] ?: CameraPose(view, projection)
-            Sketching.resolve(r.kind, r.points, pose, home, orientation)?.let { pts ->
-                onSketch?.invoke(Sketch(r.id, "", r.kind, pts, r.colorArgb))
-            }
-        }
         while (true) {
             val (u, v, label) = markRequests.poll() ?: break
             if (flipping) continue
@@ -321,7 +327,7 @@ class ArRenderer(
         }
     }
 
-    private fun drawPath(mvp: FloatArray, model: FloatArray, seconds: Float) {
+    private fun drawPath(mvp: FloatArray, model: FloatArray, seconds: Float, view: FloatArray) {
         val core = pathMesh ?: return
         val glow = pathGlow ?: return
         val color = when {
@@ -331,16 +337,96 @@ class ArRenderer(
         }
         val pulse = 0.5f + 0.5f * sin(seconds * 4f)
         blend(true)
-        meshProgram.draw(glow, mvp, model, color, if (pathBlocked) 0.12f + 0.12f * pulse else 0.12f, flat = true)
-        meshProgram.draw(core, mvp, model, color, 0.85f, flat = true)
+        meshProgram.draw(glow, mvp, model, color, if (pathBlocked) 0.12f + 0.12f * pulse else 0.12f, flat = true, view = view)
+        meshProgram.draw(core, mvp, model, color, 0.85f, flat = true, view = view)
         blend(false)
     }
 
-    private fun drawSketches(mvp: FloatArray, viewProjection: FloatArray, home: FloatArray, seconds: Float) {
+    // ---- drawings pinned to the real room ----
+
+    private class Pinned(val anchor: Anchor, val createdNs: Long)
+    private val pinned = HashMap<String, Pinned>()
+    private val sketchMeshCache = HashMap<String, List<Mesh>>()
+
+    /**
+     * Pins one expert drawing in the room. The first point (circle centre, arrow tail) is cast
+     * from the camera pose the expert saw into ARCore's view of the real scene: planes (floor,
+     * table, wall), depth points (any object, when the phone supports depth) or feature points.
+     * An ARCore anchor is created there with +Y along the surface normal, and the rest of the
+     * drawing is built in that anchor's frame, so it lies flat on that surface and ARCore keeps
+     * it in place. If nothing is hit, the floor under the robot is used when the robot is placed.
+     */
+    private fun pinSketch(frame: com.google.ar.core.Frame, r: SessionMessage.SketchRequest, pose: CameraPose, home: FloatArray?) {
+        val rays = r.points.mapNotNull { Sketching.worldRay(it, pose) }
+        if (rays.size != r.points.size || rays.isEmpty()) return
+        fun hit(ray: Pair<Vec3, Vec3>): com.google.ar.core.HitResult? {
+            val (o, d) = ray
+            return runCatching { frame.hitTest(floatArrayOf(o.x, o.y, o.z), 0, floatArrayOf(d.x, d.y, d.z), 0) }.getOrNull()
+                ?.firstOrNull { h ->
+                    when (val t = h.trackable) {
+                        is Plane -> t.isPoseInPolygon(h.hitPose) && t.trackingState == TrackingState.TRACKING
+                        is com.google.ar.core.DepthPoint -> true
+                        is Point -> t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL
+                        else -> false
+                    }
+                }
+        }
+        val first = hit(rays[0])
+        val anchor: Anchor
+        val surface: String
+        if (first != null) {
+            anchor = first.createAnchor()
+            surface = describe(first, frame.camera.pose.ty())
+        } else {
+            // Nothing recognised there yet: fall back to the floor the robot stands on.
+            val floor = home ?: run { onSketchMissed?.invoke(); return }
+            val (o, d) = Sketching.rayToLocal(rays[0].first, rays[0].second, floor) ?: return
+            val local = Sketching.hitLocalSurface(o, d) ?: run { onSketchMissed?.invoke(); return }
+            val w = ArMath.multiplyPoint(floor, local)
+            anchor = session.createAnchor(Pose.makeTranslation(w[0], w[1], w[2]))
+            surface = "the floor"
+        }
+        val anchorMatrix = FloatArray(16).also { anchor.pose.toMatrix(it, 0) }
+        val worldHits = HashMap<Int, Vec3>()
+        if (r.kind != SketchKind.CIRCLE) {
+            for (i in 1 until rays.size) hit(rays[i])?.hitPose?.let { hp -> worldHits[i] = Vec3(hp.tx(), hp.ty(), hp.tz()) }
+        }
+        val points = Sketching.onSurface(r.kind, rays, anchorMatrix) { i -> worldHits[i] }
+        if (points == null) { anchor.detach(); onSketchMissed?.invoke(); return }
+        pinned[r.id] = Pinned(anchor, System.nanoTime())
+        onSketch?.invoke(Sketch(r.id, "", r.kind, points, r.colorArgb, surface))
+    }
+
+    private fun describe(h: com.google.ar.core.HitResult, cameraY: Float): String = when (val t = h.trackable) {
+        is Plane -> when (t.type) {
+            Plane.Type.VERTICAL -> "a wall"
+            Plane.Type.HORIZONTAL_DOWNWARD_FACING -> "a ceiling"
+            else -> if (cameraY - h.hitPose.ty() > 0.9f) "the floor" else "a table or shelf"
+        }
+        else -> "an object"
+    }
+
+    /** Called when an expert drawing landed on nothing the phone could recognise. */
+    @Volatile var onSketchMissed: (() -> Unit)? = null
+
+    private fun drawSketches(viewProjection: FloatArray, view: FloatArray, seconds: Float) {
         val current = sketches
-        if (current !== sketchMeshesFor) {
-            sketchMeshes = current.map { sk ->
-                sk to when (sk.kind) {
+        val ids = current.map { it.id }.toSet()
+        // Forget drawings that were undone or cleared (but not ones still on their way into the session).
+        val nowNs = System.nanoTime()
+        pinned.entries.removeAll { (id, p) ->
+            val gone = id !in ids && nowNs - p.createdNs > 3_000_000_000L
+            if (gone) { p.anchor.detach(); sketchMeshCache.remove(id) }
+            gone
+        }
+        if (current.isEmpty()) return
+        val pulse = 0.5f + 0.5f * sin(seconds * 3f)
+        val visible = current.mapNotNull { sk ->
+            val p = pinned[sk.id] ?: return@mapNotNull null
+            if (p.anchor.trackingState != TrackingState.TRACKING) return@mapNotNull null
+            val model = FloatArray(16).also { p.anchor.pose.toMatrix(it, 0) }
+            val meshes = sketchMeshCache.getOrPut(sk.id) {
+                when (sk.kind) {
                     SketchKind.ARROW -> listOf(
                         RobotGeometry.ribbon(sk.points, 0.05f), RobotGeometry.ribbon(sk.points, 0.018f),
                         RobotGeometry.arrowHead(sk.points.first(), sk.points.last(), 0.09f),
@@ -348,28 +434,25 @@ class ArRenderer(
                     else -> listOf(RobotGeometry.ribbon(sk.points, 0.05f), RobotGeometry.ribbon(sk.points, 0.018f))
                 }
             }
-            sketchMeshesFor = current
+            Triple(sk, model, meshes)
         }
-        if (sketchMeshes.isEmpty()) return
-        val pulse = 0.5f + 0.5f * sin(seconds * 3f)
         blend(true)
-        for ((sk, meshes) in sketchMeshes) {
+        for ((sk, model, meshes) in visible) {
+            val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
             val c = argb(sk.colorArgb)
-            meshProgram.draw(meshes[0], mvp, home, c, 0.22f + 0.18f * pulse, flat = true)
-            meshProgram.draw(meshes[1], mvp, home, c, 1f, flat = true)
-            if (meshes.size > 2) meshProgram.draw(meshes[2], mvp, home, c, 1f, flat = true)
+            meshProgram.draw(meshes[0], mvp, model, c, 0.22f + 0.18f * pulse, flat = true, view = view)
+            meshProgram.draw(meshes[1], mvp, model, c, 1f, flat = true, view = view)
+            if (meshes.size > 2) meshProgram.draw(meshes[2], mvp, model, c, 1f, flat = true, view = view)
         }
         blend(false)
-        // A bobbing "look here" marker above every circle.
+        // A bobbing "look here" marker standing off every circle, along the surface normal.
         val cone = pin ?: return
-        for ((sk, _) in sketchMeshes) {
-            if (sk.kind != SketchKind.CIRCLE || sk.points.isEmpty()) continue
-            val cx = sk.points.map { it.x }.average().toFloat()
-            val cz = sk.points.map { it.z }.average().toFloat()
-            val y = sk.points.first().y + 0.16f + 0.035f * sin(seconds * 3.2f)
-            val model = ArMath.multiply(home, ArMath.multiply(ArMath.translation(Vec3(cx, y, cz)), ArMath.rotationY(seconds * 1.5f)))
+        for ((sk, anchorModel, _) in visible) {
+            if (sk.kind != SketchKind.CIRCLE) continue
+            val y = 0.16f + 0.035f * sin(seconds * 3.2f)
+            val model = ArMath.multiply(anchorModel, ArMath.multiply(ArMath.translation(Vec3(0f, y, 0f)), ArMath.rotationY(seconds * 1.5f)))
             val m = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
-            meshProgram.draw(cone, m, model, argb(sk.colorArgb), 1f, light = 1.1f)
+            meshProgram.draw(cone, m, model, argb(sk.colorArgb), 1f, light = 1.1f, view = view)
         }
     }
 
