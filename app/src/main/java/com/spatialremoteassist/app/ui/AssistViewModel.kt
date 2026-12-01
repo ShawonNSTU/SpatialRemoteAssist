@@ -1,0 +1,307 @@
+package com.spatialremoteassist.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.spatialremoteassist.app.AppGraph
+import com.spatialremoteassist.app.SpatialRemoteAssistApp
+import com.spatialremoteassist.app.net.Connection
+import com.spatialremoteassist.app.net.SessionClient
+import com.spatialremoteassist.core.diagnosis.Diagnosis
+import com.spatialremoteassist.core.diagnosis.DiagnosisEngine
+import com.spatialremoteassist.core.guide.FixStatus
+import com.spatialremoteassist.core.guide.GuidedFixSession
+import com.spatialremoteassist.core.guide.GuidedFixState
+import com.spatialremoteassist.core.guide.RepairProcedures
+import com.spatialremoteassist.core.guide.RobotOrientation
+import com.spatialremoteassist.core.model.RobotPart
+import com.spatialremoteassist.core.model.RobotSnapshot
+import com.spatialremoteassist.core.model.Vec3
+import com.spatialremoteassist.core.replay.StuckSpot
+import com.spatialremoteassist.core.replay.StuckSpotAnalyzer
+import com.spatialremoteassist.core.session.Annotation
+import com.spatialremoteassist.core.session.ExpertAction
+import com.spatialremoteassist.core.session.Participant
+import com.spatialremoteassist.core.session.Role
+import com.spatialremoteassist.core.session.SessionMessage
+import com.spatialremoteassist.core.session.SessionState
+import com.spatialremoteassist.core.smartthings.RobotCommand
+import com.spatialremoteassist.core.sound.SoundAnalyzer
+import com.spatialremoteassist.core.sound.SoundCheckResult
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+sealed interface SoundCheckUi {
+    data object Idle : SoundCheckUi
+    data object Recording : SoundCheckUi
+    data class Done(val result: SoundCheckResult) : SoundCheckUi
+    data class Failed(val message: String) : SoundCheckUi
+}
+
+data class SessionUi(
+    val code: String,
+    val me: Participant,
+    val connection: Connection,
+    val state: SessionState,
+)
+
+class AssistViewModel(app: Application) : AndroidViewModel(app) {
+    private val graph: AppGraph = (app as SpatialRemoteAssistApp).graph
+    private val engine = DiagnosisEngine()
+    val deviceMode = graph.mode
+
+    private val _role = MutableStateFlow(Role.OWNER_PHONE)
+    val role: StateFlow<Role> = _role.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    // ---- robot (owner devices talk to the robot; the expert sees it through the session) ----
+
+    private val _ownSnapshot = MutableStateFlow<RobotSnapshot?>(null)
+    private var pollJob: Job? = null
+
+    private val _sound = MutableStateFlow<SoundCheckUi>(SoundCheckUi.Idle)
+    val sound: StateFlow<SoundCheckUi> = _sound.asStateFlow()
+
+    private val _session = MutableStateFlow<SessionClient?>(null)
+    private val _sessionCode = MutableStateFlow<String?>(null)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val session: StateFlow<SessionUi?> = _session.flatMapLatest { client ->
+        if (client == null) flowOf(null)
+        else combine(client.connection, client.state) { c, s -> SessionUi(_sessionCode.value.orEmpty(), client.me, c, s) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val snapshot: StateFlow<RobotSnapshot?> = combine(_ownSnapshot, session, _role) { own, s, role ->
+        if (role == Role.EXPERT) s?.state?.telemetry else own ?: s?.state?.telemetry
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val diagnosis: StateFlow<Diagnosis?> = combine(snapshot, _sound, session, _role) { snap, sound, s, role ->
+        if (role == Role.EXPERT || snap == null) s?.state?.diagnosis
+        else engine.diagnose(snap, (sound as? SoundCheckUi.Done)?.result)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val stuckSpots: StateFlow<List<StuckSpot>> = snapshot.map { s -> s?.let { StuckSpotAnalyzer.analyze(it.stuckEvents) }.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // ---- guided fix ----
+
+    private val _fix = MutableStateFlow<GuidedFixSession?>(null)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val fix: StateFlow<GuidedFixState?> = _fix.flatMapLatest { it?.state ?: flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** How the robot is lying right now, as the AR view should show it. */
+    val orientation: StateFlow<RobotOrientation> = combine(fix, session, _role) { f, s, role ->
+        when {
+            f != null -> displayedOrientation(f)
+            role != Role.OWNER_PHONE -> s?.state?.robotOrientation ?: RobotOrientation.UPRIGHT
+            else -> RobotOrientation.UPRIGHT
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, RobotOrientation.UPRIGHT)
+
+    private val _lastResult = MutableStateFlow<String?>(null)
+    val lastResult: StateFlow<String?> = _lastResult.asStateFlow()
+
+    init {
+        startPolling()
+        // Owner devices mirror their view of the robot into the session.
+        viewModelScope.launch {
+            _ownSnapshot.filterNotNull().collect { s ->
+                if (_role.value != Role.EXPERT) _session.value?.send(SessionMessage.Telemetry(s.copy(path = s.path.takeLast(150))))
+            }
+        }
+        viewModelScope.launch {
+            diagnosis.filterNotNull().map { it }.distinctUntilChanged { a, b -> a.headline == b.headline && a.causes.map { it.percent } == b.causes.map { it.percent } }
+                .collect { d -> if (_role.value != Role.EXPERT) _session.value?.send(SessionMessage.DiagnosisShared(d)) }
+        }
+        viewModelScope.launch {
+            fix.filterNotNull().distinctUntilChanged { a, b -> a.stepIndex == b.stepIndex && a.status == b.status && a.procedure.id == b.procedure.id }
+                .collect { f -> _session.value?.send(SessionMessage.StepSync(f.procedure.id, f.stepIndex, f.status)) }
+        }
+        viewModelScope.launch {
+            orientation.collect { o -> if (_role.value == Role.OWNER_PHONE) _session.value?.send(SessionMessage.RobotPlaced(o)) }
+        }
+    }
+
+    private fun startPolling() {
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch {
+            graph.gateway.observe(2_000)
+                .catch { e -> _error.value = "Can't reach the robot: ${e.message}"; delay(5_000); startPolling() }
+                .collect { _ownSnapshot.value = it; _error.value = null }
+        }
+    }
+
+    fun dismissError() { _error.value = null }
+
+    // ---- guided fix ----
+
+    fun startGuidedFix() {
+        val id = diagnosis.value?.primary?.cause?.procedureId ?: return
+        val procedure = RepairProcedures.byId(id) ?: return
+        _fix.value = GuidedFixSession(procedure, graph.gateway, graph.world)
+    }
+
+    fun completeStep() { _fix.value?.let { f -> viewModelScope.launch { f.completeCurrentStep() } } }
+    fun previousStep() { _fix.value?.back() }
+
+    fun closeFix() {
+        if (_fix.value?.state?.value?.status == FixStatus.DONE) _sound.value = SoundCheckUi.Idle
+        _fix.value = null
+    }
+
+    // ---- sound check ----
+
+    fun runSoundCheck() {
+        if (_sound.value == SoundCheckUi.Recording) return
+        _sound.value = SoundCheckUi.Recording
+        viewModelScope.launch {
+            _sound.value = runCatching {
+                // Spin the brush so there is something to hear.
+                runCatching { graph.gateway.send(RobotCommand.RunSelfTest(RobotPart.MAIN_BRUSH)) }
+                val (pcm, rate) = graph.audio.record(3f)
+                SoundCheckUi.Done(SoundAnalyzer.analyze(pcm, rate))
+            }.getOrElse { SoundCheckUi.Failed(it.message ?: "Recording failed") }
+        }
+    }
+
+    val soundNeedsMic: Boolean get() = graph.audio.needsMicPermission
+
+    // ---- robot commands from the owner's own screens ----
+
+    fun command(cmd: RobotCommand, okText: String) {
+        viewModelScope.launch {
+            val r = runCatching { graph.gateway.send(cmd) }.getOrNull()
+            _lastResult.value = if (r?.accepted == true) okText else "The robot didn't accept that (${r?.message ?: "no reply"})"
+        }
+    }
+
+    fun clearLastResult() { _lastResult.value = null }
+    fun showMessage(text: String) { _lastResult.value = text }
+
+    // ---- remote session ----
+
+    fun startOwnerSession(asTablet: Boolean, code: String?) {
+        _role.value = if (asTablet) Role.OWNER_TABLET else Role.OWNER_PHONE
+        viewModelScope.launch {
+            val room = runCatching { code?.takeIf { it.length == 6 } ?: graph.relay.createRoom() }
+                .getOrElse { _error.value = "Can't reach the assist service: ${it.message}"; return@launch }
+            connect(room, Participant(UUID.randomUUID().toString(), _role.value, "Owner"))
+        }
+    }
+
+    fun joinAsExpert(code: String, name: String) {
+        _role.value = Role.EXPERT
+        connect(code, Participant(UUID.randomUUID().toString(), Role.EXPERT, name.ifBlank { "Expert" }))
+    }
+
+    private fun connect(code: String, me: Participant) {
+        _session.value?.close()
+        val client = graph.relay.connect(code, me)
+        _sessionCode.value = code
+        _session.value = client
+        // Start listening before the socket opens so no early request is missed.
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.incoming.collect { e ->
+                val m = e.message
+                if (m is SessionMessage.ExpertRequest && isDeviceHost(client.state.value)) handleExpertRequest(m)
+                if (m is SessionMessage.ActionResult) _lastResult.value = m.text
+                if (m is SessionMessage.StepSync && _role.value == Role.OWNER_PHONE) {
+                    _fix.value?.let { f -> if (f.state.value.procedure.id == m.procedureId && f.state.value.stepIndex != m.stepIndex) f.goTo(m.stepIndex) }
+                }
+            }
+        }
+        client.open()
+        // Owner devices share the current state as soon as they join.
+        if (me.role != Role.EXPERT) {
+            _ownSnapshot.value?.let { client.send(SessionMessage.Telemetry(it.copy(path = it.path.takeLast(150)))) }
+            diagnosis.value?.let { client.send(SessionMessage.DiagnosisShared(it)) }
+            if (me.role == Role.OWNER_PHONE) client.send(SessionMessage.RobotPlaced(orientation.value))
+        }
+    }
+
+    fun leaveSession() {
+        _session.value?.close()
+        _session.value = null
+        _sessionCode.value = null
+        _role.value = Role.OWNER_PHONE
+    }
+
+    /** The phone runs expert requests on the robot; a tablet does when no phone is in the session. */
+    private fun isDeviceHost(state: SessionState): Boolean = when (_role.value) {
+        Role.OWNER_PHONE -> true
+        Role.OWNER_TABLET -> state.participants.none { it.role == Role.OWNER_PHONE }
+        Role.EXPERT -> false
+    }
+
+    private suspend fun handleExpertRequest(m: SessionMessage.ExpertRequest) {
+        val client = _session.value ?: return
+        val (cmd, ok) = when (m.action) {
+            ExpertAction.RUN_SELF_TEST -> RobotCommand.RunSelfTest(m.part ?: RobotPart.MAIN_BRUSH) to "Self-test started on the robot"
+            ExpertAction.CLEAR_ERROR -> RobotCommand.ClearError to "Error cleared"
+            ExpertAction.INSTALL_FIRMWARE -> RobotCommand.InstallFirmware to "Firmware update started"
+            ExpertAction.OFFER_REPLACEMENT_PART -> {
+                val text = "Expert offered a replacement ${(m.part ?: RobotPart.MAIN_BRUSH).displayName.lowercase()}"
+                _lastResult.value = text
+                client.send(SessionMessage.ActionResult(m.action, true, "Offer shown to the owner"))
+                return
+            }
+        }
+        val r = runCatching { graph.gateway.send(cmd) }.getOrNull()
+        val accepted = r?.accepted == true
+        val text = if (accepted) ok else "Robot refused: ${r?.message ?: "no reply"}"
+        _lastResult.value = "Expert: $text"
+        client.send(SessionMessage.ActionResult(m.action, accepted, text))
+    }
+
+    fun expertRequest(action: ExpertAction, part: RobotPart? = null) {
+        _session.value?.send(SessionMessage.ExpertRequest(action, part))
+    }
+
+    fun annotate(point: Vec3, part: RobotPart?, label: String) {
+        val client = _session.value ?: return
+        client.send(SessionMessage.Annotate(Annotation(UUID.randomUUID().toString(), client.me.id, point, part, label)))
+    }
+
+    fun clearAnnotations() { _session.value?.send(SessionMessage.ClearAnnotations) }
+
+    fun chat(text: String) { if (text.isNotBlank()) _session.value?.send(SessionMessage.Chat(text.trim())) }
+
+    override fun onCleared() {
+        _session.value?.close()
+        super.onCleared()
+    }
+
+    companion object {
+        /**
+         * Steps that ask the owner to turn the robot over still show it the way it is lying
+         * now; the next step shows the result.
+         */
+        fun displayedOrientation(f: GuidedFixState): RobotOrientation {
+            val step = f.step
+            if (f.status == FixStatus.DONE) return RobotOrientation.UPRIGHT
+            return if (step.cue == com.spatialremoteassist.core.guide.ArCue.FLIP_ROBOT) {
+                if (step.orientation == RobotOrientation.FLIPPED) RobotOrientation.UPRIGHT else RobotOrientation.FLIPPED
+            } else step.orientation
+        }
+    }
+}

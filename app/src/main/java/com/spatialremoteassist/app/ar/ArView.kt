@@ -1,0 +1,125 @@
+package com.spatialremoteassist.app.ar
+
+import android.app.Activity
+import android.content.Context
+import android.opengl.GLSurfaceView
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Config
+import com.google.ar.core.Session
+import com.google.ar.core.exceptions.UnavailableException
+
+sealed interface ArAvailability {
+    data object Checking : ArAvailability
+    data class Ready(val session: Session) : ArAvailability
+    data class Unavailable(val reason: String) : ArAvailability
+}
+
+/** Creates the ARCore session once the camera permission is granted, installing ARCore if needed. */
+@Composable
+fun rememberArSession(cameraGranted: Boolean): ArAvailability {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var availability by remember { mutableStateOf<ArAvailability>(ArAvailability.Checking) }
+    var installRequested by remember { mutableStateOf(false) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) resumeTick++ }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(cameraGranted, resumeTick) {
+        if (!cameraGranted || availability is ArAvailability.Ready) return@LaunchedEffect
+        val activity = context as? Activity ?: return@LaunchedEffect
+        availability = try {
+            when (ArCoreApk.getInstance().requestInstall(activity, !installRequested)) {
+                ArCoreApk.InstallStatus.INSTALL_REQUESTED -> { installRequested = true; ArAvailability.Checking }
+                ArCoreApk.InstallStatus.INSTALLED -> {
+                    val session = Session(context)
+                    session.configure(
+                        Config(session).apply {
+                            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+                            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                            focusMode = Config.FocusMode.AUTO
+                            lightEstimationMode = Config.LightEstimationMode.DISABLED
+                        },
+                    )
+                    ArAvailability.Ready(session)
+                }
+            }
+        } catch (e: UnavailableException) {
+            ArAvailability.Unavailable("AR isn't supported on this device")
+        } catch (e: Exception) {
+            ArAvailability.Unavailable(e.message ?: "AR failed to start")
+        }
+    }
+
+    DisposableEffect(availability) {
+        val session = (availability as? ArAvailability.Ready)?.session
+        onDispose { session?.close() }
+    }
+    return availability
+}
+
+/** Camera view with the robot drawn in AR. Pauses and resumes with the screen's lifecycle. */
+@Composable
+fun ArSurface(session: Session, renderer: ArRenderer, modifier: Modifier = Modifier) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
+    val view = remember {
+        GLSurfaceView(context).apply {
+            preserveEGLContextOnPause = true
+            setEGLContextClientVersion(2)
+            setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+            setRenderer(renderer)
+            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            setWillNotDraw(false)
+        }
+    }
+    DisposableEffect(lifecycle, session) {
+        fun resume() {
+            runCatching { session.resume() }
+            view.onResume()
+        }
+        fun pause() {
+            view.onPause()
+            runCatching { session.pause() }
+        }
+        val observer = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_RESUME -> resume()
+                Lifecycle.Event.ON_PAUSE -> pause()
+                else -> Unit
+            }
+        }
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resume()
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            pause()
+        }
+    }
+    AndroidView(factory = { view }, modifier = modifier)
+}
+
+@Suppress("DEPRECATION")
+fun displayRotation(context: Context): Int =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) context.display?.rotation ?: 0
+    else (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
