@@ -115,7 +115,9 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
     val virtualModel by vm.virtualModel.collectAsState()
     val showAllLabels by vm.showAllLabels.collectAsState()
     val renderer = remember(ar) {
-        (ar as? ArAvailability.Ready)?.let { ArRenderer(it.session, virtualModel) { displayRotation(context) } }
+        (ar as? ArAvailability.Ready)?.let {
+            ArRenderer(it.session, virtualModel) { displayRotation(context) }.apply { store = com.spatialremoteassist.app.ar.RobotTopStore(context) }
+        }
     }
     LaunchedEffect(renderer, virtualModel) { renderer?.drawVirtualRobot = virtualModel }
     var glView by remember { mutableStateOf<android.view.SurfaceView?>(null) }
@@ -206,6 +208,13 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     )
                     if (overlay.tracking == TrackingUi.SEARCHING) {
                         ScanReticle(found = overlay.hint?.contains("found") == true)
+                        overlay.debug?.let { d ->
+                            Text(
+                                d, color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp,
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 128.dp, start = 24.dp, end = 24.dp)
+                                    .clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
                         val ctx = androidx.compose.ui.platform.LocalContext.current
                         Column(
                             Modifier.align(Alignment.TopEnd).padding(top = 132.dp, end = 14.dp),
@@ -348,6 +357,7 @@ fun overlayLabels(
         TrackingUi.PLACED -> when {
             frame.flipping -> "Turning the robot over…"
             aligning -> frame.hint ?: "Drag to move · twist with two fingers to turn · fit the ring to the robot"
+            frame.hint != null -> frame.hint
             else -> null
         }
     }

@@ -55,6 +55,8 @@ data class OverlayFrame(
     val flipping: Boolean = false,
     /** Just above the robot, for the floating status tag. */
     val hud: ScreenPoint? = null,
+    /** One line of what the AR is seeing, for troubleshooting from a screenshot. */
+    val debug: String? = null,
 )
 
 /**
@@ -83,7 +85,85 @@ class ArRenderer(
     private val adjustments = ConcurrentLinkedQueue<Triple<Float, Float, Float>>()
     /** Drag by (dx, dy) pixels and rotate by [degrees] on screen. */
     fun adjust(dx: Float, dy: Float, degrees: Float) { if (aligning) adjustments.add(Triple(dx, dy, degrees)) }
-    fun lockAlignment() { aligning = false; lockRequested = true }
+    fun lockAlignment() {
+        aligning = false; lockRequested = true
+        // First time with this robot: learn its lid now, while it's fitted and in view.
+        if (!drawVirtualRobot && store?.hasImage != true) learnRequested = 30
+    }
+
+    // ---- learning the robot's lid, then recognising it by image matching ----
+
+    /** Where the learned lid photo is kept (set by the screen). */
+    @Volatile var store: RobotTopStore? = null
+    /** Frames left to try learning (the camera image is sometimes not ready). */
+    @Volatile private var learnRequested = 0
+    /** Waiting to see the learned lid once, to measure how the front relates to the photo. */
+    private var calibrating = false
+    private var markerYawOffset = 0f
+    private var noteUntilNs = 0L
+    private var note: String? = null
+    val robotLearned: Boolean get() = store?.let { it.hasImage && it.yawOffset != null } == true
+
+    private fun showNote(text: String, seconds: Int = 4) { note = text; noteUntilNs = System.nanoTime() + seconds * 1_000_000_000L }
+
+    /** Crops the robot's lid out of the camera image and adds it to ARCore's image tracking. */
+    private fun learnRobotTop(frame: com.google.ar.core.Frame) {
+        if (learnRequested <= 0) return
+        val st = store ?: run { learnRequested = 0; return }
+        val a = anchor ?: run { learnRequested = 0; return }
+        val v = lastView ?: return
+        val p = lastProjection ?: return
+        learnRequested--
+        val home = smoothHome ?: homeTarget(a)
+        val centre = Vec3(home[12], home[13] + spec.topHeightM, home[14])
+        // The rim, on screen, then in camera-image pixels.
+        val viewPts = FloatArray(32)
+        for (i in 0 until 16) {
+            val t = (2 * PI * i / 16).toFloat()
+            val sp = ArMath.project(centre + Vec3(cos(t) * spec.radiusM, 0f, sin(t) * spec.radiusM), v, p, width, height)
+            if (!sp.visible) {
+                if (learnRequested == 0) showNote("To learn the robot, keep all of it in view and press Lock again", 6)
+                return
+            }
+            viewPts[2 * i] = sp.x; viewPts[2 * i + 1] = sp.y
+        }
+        val imgPts = FloatArray(32)
+        frame.transformCoordinates2d(com.google.ar.core.Coordinates2d.VIEW, viewPts, com.google.ar.core.Coordinates2d.IMAGE_PIXELS, imgPts)
+        val image = try { frame.acquireCameraImage() } catch (e: Exception) { return }
+        image.use { img ->
+            var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
+            for (i in 0 until 16) { x0 = min(x0, imgPts[2 * i]); x1 = maxOf(x1, imgPts[2 * i]); y0 = min(y0, imgPts[2 * i + 1]); y1 = maxOf(y1, imgPts[2 * i + 1]) }
+            val l = x0.toInt().coerceIn(0, img.width - 1); val t = y0.toInt().coerceIn(0, img.height - 1)
+            val r = x1.toInt().coerceIn(l + 1, img.width); val b = y1.toInt().coerceIn(t + 1, img.height)
+            val w = r - l; val h = b - t
+            if (w < 80 || h < 80) { learnRequested = 0; showNote("Move a little closer to the robot and press Lock again", 6); return }
+            val plane = img.planes[0]
+            val buf = plane.buffer
+            val px = IntArray(w * h)
+            for (yy in 0 until h) for (xx in 0 until w) {
+                val y = buf.get((t + yy) * plane.rowStride + (l + xx) * plane.pixelStride).toInt() and 0xFF
+                px[yy * w + xx] = (0xFF shl 24) or (y shl 16) or (y shl 8) or y
+            }
+            var bmp = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            // ARCore wants at least 300 px.
+            if (minOf(w, h) < 320) {
+                val k = 320f / minOf(w, h)
+                bmp = android.graphics.Bitmap.createScaledBitmap(bmp, (w * k).toInt(), (h * k).toInt(), true)
+            }
+            st.widthM = spec.radiusM * 2 * (w.toFloat() / maxOf(w, h))
+            st.save(bmp)
+        }
+        learnRequested = 0
+        val db = st.buildDatabase(session)
+        if (db == null || !st.hasImage) { showNote("The lid has too little detail to learn here. Try with more light.", 6); return }
+        runCatching {
+            val cfg = session.config
+            cfg.augmentedImageDatabase = db
+            session.configure(cfg)
+        }.onFailure { showNote("Couldn't learn the robot this time", 4); return }
+        calibrating = true
+        showNote("Learning the robot… hold still")
+    }
     @Volatile private var lockRequested = false
     private var smoothHome: FloatArray? = null
 
@@ -142,17 +222,44 @@ class ArRenderer(
         if (!lockedByMarker) return FloatArray(16).also { p.toMatrix(it, 0) }
         // The marker lies on the lid with its arrow (image -Z) pointing to the robot's front.
         val f = p.rotateVector(floatArrayOf(0f, 0f, -1f))
-        val yaw = atan2(f[0], f[2])
+        val yaw = atan2(f[0], f[2]) + markerYawOffset
         val floorY = markerFloorY ?: (p.ty() - spec.topHeightM)
         return ArMath.multiply(ArMath.translation(Vec3(p.tx(), floorY, p.tz())), ArMath.rotationY(yaw))
     }
 
     private fun checkMarker(frame: com.google.ar.core.Frame) {
-        if (drawVirtualRobot || markerOverride) return
-        val image = frame.getUpdatedTrackables(com.google.ar.core.AugmentedImage::class.java).firstOrNull {
-            it.name == MARKER_NAME && it.trackingState == TrackingState.TRACKING &&
+        if (drawVirtualRobot) return
+        val images = frame.getUpdatedTrackables(com.google.ar.core.AugmentedImage::class.java).filter {
+            it.trackingState == TrackingState.TRACKING &&
                 it.trackingMethod == com.google.ar.core.AugmentedImage.TrackingMethod.FULL_TRACKING
-        } ?: return
+        }
+        val learned = images.firstOrNull { it.name == LEARNED_NAME }
+        if (learned != null && calibrating) {
+            // Just learned: compare the recognised lid with the fit the technician made.
+            calibrating = false
+            val a = anchor
+            if (a != null) {
+                val home = smoothHome ?: homeTarget(a)
+                val f = learned.centerPose.rotateVector(floatArrayOf(0f, 0f, -1f))
+                val imageYaw = atan2(f[0], f[2])
+                val userYaw = atan2(home[8], home[10])
+                val off = kotlin.math.hypot(learned.centerPose.tx() - home[12], learned.centerPose.tz() - home[14])
+                if (off < 0.1f) {
+                    store?.saveYawOffset(userYaw - imageYaw)
+                    showNote("Robot learned · next time it's recognised automatically", 5)
+                } else {
+                    store?.clear()
+                    showNote("Couldn't learn the robot: refit it and press Lock again", 6)
+                }
+            }
+            return
+        }
+        if (markerOverride || calibrating || aligning) return
+        val offset = store?.yawOffset
+        val image = images.firstOrNull { it.name == MARKER_NAME }
+            ?: learned?.takeIf { offset != null }
+            ?: return
+        markerYawOffset = if (image.name == LEARNED_NAME) offset ?: 0f else 0f
         val camY = frame.camera.pose.ty()
         // Floor from a detected plane or the depth map, else the lid's known height.
         val floor = floorHeight(camY) ?: finderFloorY
@@ -198,7 +305,9 @@ class ArRenderer(
     private val placeLock = RobotLock(needed = 3, agreeM = 0.05f)
     private val healLock = RobotLock(needed = 4, agreeM = 0.04f)
     private var finderFrame = 0L
-    private var finderFloorY: Float? = null
+    @Volatile private var finderFloorY: Float? = null
+    @Volatile private var lastPointCount = 0
+    @Volatile private var lastMiss: String? = null
     private var searchStartNs = 0L
     /** The technician moved the fit by hand: don't second-guess position (or turn) from then on. */
     @Volatile private var manualMove = false
@@ -218,12 +327,18 @@ class ArRenderer(
         if (!wanted || finderFrame % every != 0L || !finderBusy.compareAndSet(false, true)) return
         val cam = frame.camera.pose
         val points = runCatching { depthPoints(frame) }.getOrNull()
-        if (points == null || points.size < 200) { finderBusy.set(false); return }
+        lastPointCount = points?.size ?: 0
+        if (points == null || points.size < 200) { lastMiss = "no depth yet"; finderBusy.set(false); return }
         val known = floorHeight(cam.ty())
         val robotSpec = spec
+        val camPos = Vec3(cam.tx(), cam.ty(), cam.tz())
+        // Once placed, only look around the current fit.
+        val near = anchor?.pose?.let { Vec3(it.tx(), it.ty(), it.tz()) }
         finderThread.execute {
-            val d = runCatching { RobotFinder.find(points, cam.ty(), robotSpec, known) }.getOrNull()
-            finderOut.set(FinderOut(d))
+            val r = runCatching { RobotFinder.search(points, camPos.y, robotSpec, known, near = near, camera = camPos) }.getOrNull()
+            lastMiss = r?.miss?.name?.lowercase()?.replace('_', ' ') ?: if (r?.detection != null) "robot seen" else "error"
+            r?.floorY?.let { finderFloorY = it }
+            finderOut.set(FinderOut(r?.detection))
             finderBusy.set(false)
         }
     }
@@ -300,6 +415,17 @@ class ArRenderer(
             }
             return out
         }
+    }
+
+    private fun diagnostics(cameraY: Float): String {
+        val floor = floorHeight(cameraY) ?: finderFloorY
+        val parts = listOf(
+            if (robotLearned) "robot learned" else "robot not learned",
+            if (depthEnabled) "depth ${lastPointCount} pts" else "no depth on this device",
+            if (floor != null) "floor %.2f m below".format(cameraY - floor) else "no floor yet",
+            lastMiss ?: "",
+        ).filter { it.isNotEmpty() }
+        return parts.joinToString(" · ")
     }
 
     /** While searching: a ring settling onto the robot as detections agree. */
@@ -475,7 +601,7 @@ class ArRenderer(
             anchor?.detach(); anchor = null; resetRequested = false; taps.clear(); driveDistance = 0f
             placeLock.reset(); healLock.reset(); manualMove = false; manualTurn = false
             placedAutomatically = false; frontDetected = false; aligning = false; smoothHome = null; searchStartNs = 0L
-            lockedByMarker = false; markerOverride = false; markerFloorY = null
+            lockedByMarker = false; markerOverride = false; markerFloorY = null; calibrating = false; learnRequested = 0
         }
 
         if (camera.trackingState != TrackingState.TRACKING) {
@@ -497,6 +623,7 @@ class ArRenderer(
         taps.poll()?.let { (x, y) -> if (anchor == null) placeAnchor(frame, x, y) }
         applyAdjustments(frame)
         runCatching { checkMarker(frame) }
+        runCatching { learnRobotTop(frame) }.onFailure { learnRequested = 0; showNote("Couldn't learn the robot this time", 4) }
         if (canAutoFind && !lockedByMarker) runFinder(frame)
         attachToFloor(frame)
 
@@ -536,11 +663,13 @@ class ArRenderer(
                 if (canAutoFind) drawCandidate(viewProjection, view, seconds)
                 if (searchStartNs == 0L) searchStartNs = now
                 val hint = when {
+                    now < noteUntilNs -> note
                     placeLock.candidate != null -> "${spec.model} found · hold steady"
-                    now - searchStartNs > 8_000_000_000L -> "No marker in view? Tap the middle of the robot's top"
+                    !robotLearned -> "First time with this robot: look down at it and tap the middle of its top"
+                    now - searchStartNs > 8_000_000_000L -> "Not recognised yet? Tap the middle of the robot's top"
                     else -> null
                 }
-                _overlay.value = OverlayFrame(TrackingUi.SEARCHING, hint)
+                _overlay.value = OverlayFrame(TrackingUi.SEARCHING, hint, debug = diagnostics(camera.pose.ty()))
             } else {
                 _overlay.value = OverlayFrame(if (floorFound) TrackingUi.READY_TO_PLACE else TrackingUi.FIND_FLOOR)
             }
@@ -621,7 +750,12 @@ class ArRenderer(
         }
         val centre = ArMath.project(ArMath.robotToWorld(anchorMatrix, Vec3(0f, h, 0f), RobotOrientation.UPRIGHT), view, projection, width, height)
         val hud = ArMath.project(ArMath.robotToWorld(anchorMatrix, Vec3(0f, 0.34f, 0f), RobotOrientation.UPRIGHT), view, projection, width, height)
-        val placedHint = if (aligning && placedAutomatically) "Robot found · twist with two fingers so the arrow points to its front, then Lock" else null
+        val placedHint = when {
+            System.nanoTime() < noteUntilNs -> note
+            aligning && placedAutomatically -> "Robot found · twist with two fingers so the arrow points to its front, then Lock"
+            aligning -> "Drag to move · twist with two fingers so the arrow points to the robot's front · then Lock"
+            else -> null
+        }
         _overlay.value = OverlayFrame(TrackingUi.PLACED, placedHint, parts, hidden, markPoints, centre, flipping, hud)
     }
 

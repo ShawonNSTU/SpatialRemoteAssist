@@ -270,6 +270,18 @@ private fun ArModePicker(vm: AssistViewModel) {
             Spacer(Modifier.weight(1f))
             if (!model) Chip("Print marker", false) { shareMarker(context) }
         }
+        if (!model) {
+            val store = remember { com.spatialremoteassist.app.ar.RobotTopStore(context) }
+            var learned by remember { mutableStateOf(store.hasImage && store.yawOffset != null) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (learned) "This robot is learned: it's recognised by its lid, no marker needed."
+                    else "First time: look down at the robot, tap its middle, fit and Lock. The app learns its lid.",
+                    color = Palette.Muted, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                )
+                if (learned) Chip("Re-learn", false) { store.clear(); learned = false }
+            }
+        }
     }
 }
 
