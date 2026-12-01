@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -95,7 +97,16 @@ fun LiveVideoPanel(
     }
 
     Box(modifier.onSizeChanged { viewSize = it }) {
-        AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
+        // The video view is sized to the exact frame shape: nothing is cropped or zoomed, so the
+        // expert sees the technician's whole screen and taps land where they look.
+        val d = androidx.compose.ui.platform.LocalDensity.current
+        val videoModifier = fit?.let { (left, top, w, h) ->
+            with(d) {
+                Modifier.offset { androidx.compose.ui.unit.IntOffset(left.toInt(), top.toInt()) }
+                    .size(w.toDp(), h.toDp())
+            }
+        } ?: Modifier.fillMaxSize()
+        AndroidView(factory = { renderer }, modifier = videoModifier)
         Box(
             Modifier.fillMaxSize().pointerInput(fit, tool, color) {
                 if (tool == DrawTool.TAG) {
@@ -123,9 +134,6 @@ fun LiveVideoPanel(
                 }
             },
         ) {
-            fit?.let { (left, top, w, h) ->
-                LabelLayer(overlay?.labels.orEmpty(), w, h, left, top, viewSize)
-            }
             Canvas(Modifier.fillMaxSize()) {
                 ghosts.forEach { drawStroke(it, alpha = 0.45f) }
                 drawing?.let { drawStroke(it, alpha = 1f) }

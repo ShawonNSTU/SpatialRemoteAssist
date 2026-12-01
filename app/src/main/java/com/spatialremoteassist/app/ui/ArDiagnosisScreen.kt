@@ -1,10 +1,13 @@
 package com.spatialremoteassist.app.ui
 
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.gestures.detectTransformGestures
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -27,6 +30,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.filled.Call
@@ -104,9 +111,14 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
     LaunchedEffect(Unit) { if (!cameraGranted) launcher.launch(Manifest.permission.CAMERA) }
 
     val ar = rememberArSession(cameraGranted)
+    val virtualModel by vm.virtualModel.collectAsState()
+    val showAllLabels by vm.showAllLabels.collectAsState()
     val renderer = remember(ar) {
-        (ar as? ArAvailability.Ready)?.let { ArRenderer(it.session, vm.deviceMode == DeviceMode.VIRTUAL) { displayRotation(context) } }
+        (ar as? ArAvailability.Ready)?.let { ArRenderer(it.session, virtualModel) { displayRotation(context) } }
     }
+    LaunchedEffect(renderer, virtualModel) { renderer?.drawVirtualRobot = virtualModel }
+    var glView by remember { mutableStateOf<android.view.View?>(null) }
+    var sheetPx by remember { mutableStateOf(0) }
 
     val parts = diagnosis?.parts.orEmpty()
     val annotations = session?.state?.annotations.orEmpty()
@@ -131,23 +143,28 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
     LaunchedEffect(renderer, driveReset) { renderer?.resetDrive() }
     val reportDraft by vm.reportDraft.collectAsState()
     var endingSession by remember { mutableStateOf(false) }
+    val snapshotScope = androidx.compose.runtime.rememberCoroutineScope()
     fun endSession() {
         if (endingSession) return
         endingSession = true
         val id = java.util.UUID.randomUUID().toString()
-        val r = renderer
-        val main = android.os.Handler(android.os.Looper.getMainLooper())
-        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-        val finish = Runnable { if (finished.compareAndSet(false, true)) { vm.endSession(id); endingSession = false } }
-        if (r == null) finish.run()
-        else {
-            r.requestSnapshot(vm.snapshotFileFor(id)) { main.post(finish) }
-            main.postDelayed(finish, 2_500) // no frame coming (camera paused): end without a snapshot
+        val v = glView
+        // The snapshot is the screen exactly as the technician sees it, labels included.
+        snapshotScope.launch {
+            if (v != null) {
+                val bmp = kotlinx.coroutines.withTimeoutOrNull(2_500) { com.spatialremoteassist.app.ar.ScreenCapture().let { c -> c.still(v).also { c.release() } } }
+                if (bmp != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { vm.snapshotFileFor(id).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+                }
+            }
+            vm.endSession(id)
+            endingSession = false
         }
     }
 
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-        val sheetMax = maxHeight * 0.46f
+        // Smaller panel during a live session so the camera view (and the expert's view) stays big.
+        val sheetMax = maxHeight * (if (session != null) 0.30f else 0.42f)
         // Full-screen camera with the AR scene.
         Box(Modifier.fillMaxSize().background(Color(0xFF0B1015))) {
             when {
@@ -160,7 +177,7 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     RobotSchematic(orientation, parts, annotations, Modifier.fillMaxSize().padding(16.dp))
                 }
                 renderer != null && ar is ArAvailability.Ready -> {
-                    ArSurface(ar.session, renderer, Modifier.fillMaxSize())
+                    ArSurface(ar.session, renderer, Modifier.fillMaxSize()) { glView = it }
                     val overlay by renderer.overlay.collectAsState()
                     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
                     val hud = snapshot?.let { s ->
@@ -168,16 +185,41 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         val text = listOfNotNull(s.label, stateText(s.state), s.error.code.takeIf { it.isNotBlank() }, "${s.batteryPercent}%").joinToString(" · ")
                         text to (if (stuck) Palette.Fault else Palette.Accent)
                     }
-                    val packet = overlayLabels(overlay, parts, annotations, fix, vm.deviceMode == DeviceMode.VIRTUAL, overlaySize.width, overlaySize.height, hud)
-                    ArOverlay(packet, onTap = renderer::onTap, onSize = { overlaySize = it })
-                    LiveCallBridge(vm, renderer, packet)
+                    val aligning = renderer.aligning && overlay.tracking == TrackingUi.PLACED
+                    val packet = overlayLabels(
+                        overlay, parts, annotations, fix, virtualModel, overlaySize.width, overlaySize.height, hud,
+                        aligning = aligning, showAll = showAllLabels,
+                    )
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    ArOverlay(
+                        packet,
+                        avoidTopPx = with(density) { 132.dp.toPx() },
+                        avoidBottomPx = sheetPx.toFloat(),
+                        maxLabels = if (showAllLabels) 7 else 3,
+                        onTap = renderer::onTap,
+                        onTransform = renderer::adjust,
+                        onSize = { overlaySize = it },
+                    )
+                    if (overlay.tracking == TrackingUi.SEARCHING) ScanReticle(found = overlay.hint?.contains("found") == true)
+                    LiveCallBridge(vm, renderer, packet, glView)
                     Column(
-                        Modifier.align(Alignment.TopEnd).padding(top = 84.dp, end = 14.dp),
+                        Modifier.align(Alignment.TopEnd).padding(top = 132.dp, end = 14.dp),
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (overlay.tracking == TrackingUi.PLACED) GlassIconButton(Icons.Filled.Refresh, "Place the robot again", renderer::reset)
-                        if (renderer.depthActive) Pill("Depth on", Palette.Accent)
+                        if (overlay.tracking == TrackingUi.PLACED) {
+                            GlassIconButton(Icons.Filled.Refresh, "Place again", renderer::reset)
+                            if (!virtualModel && !aligning) GlassIconButton(Icons.Filled.Edit, "Adjust the fit to the robot", renderer::startAligning)
+                            if (!aligning) GlassIconButton(Icons.AutoMirrored.Filled.List, if (showAllLabels) "Fewer labels" else "All labels", vm::toggleAllLabels,
+                                tint = if (showAllLabels) Palette.Accent else Palette.Text)
+                        }
+                    }
+                    if (aligning) {
+                        PrimaryButton(
+                            "Lock to robot", renderer::lockAlignment,
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = with(density) { sheetPx.toDp() } + 16.dp),
+                            icon = Icons.Filled.Lock,
+                        )
                     }
                 }
             }
@@ -210,7 +252,7 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
         }
 
         // Glass bottom sheet with the diagnosis or the current repair step.
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { sheetPx = it.height }) {
             session?.let { s ->
                 val expertIn = s.state.participants.any { it.role == com.spatialremoteassist.core.session.Role.EXPERT }
                 val where = listOfNotNull("Code ${s.code}", s.address).joinToString(" · ")
@@ -269,8 +311,8 @@ private fun CenterNote(text: String, action: @Composable () -> Unit = {}) {
 }
 
 /**
- * The AR labels for the current frame, in 0..1 screen coordinates. The owner's overlay draws
- * them and the same list goes to the expert alongside the video.
+ * The AR labels for the current frame, in 0..1 screen coordinates, with priorities so the screen
+ * shows the few that matter most. The expert sees them too, as part of the streamed screen.
  */
 fun overlayLabels(
     frame: OverlayFrame,
@@ -281,60 +323,156 @@ fun overlayLabels(
     width: Int,
     height: Int,
     hud: Pair<String, Color>? = null,
+    aligning: Boolean = false,
+    showAll: Boolean = false,
 ): OverlayPacket {
     val status = when (frame.tracking) {
-        TrackingUi.INITIALIZING -> frame.hint ?: "Move your phone slowly to start tracking"
-        TrackingUi.FIND_FLOOR -> "Point at the floor and move slowly to find it"
-        TrackingUi.READY_TO_PLACE -> if (isVirtual) "Tap the floor where your robot is" else "Tap the centre of your robot, bumper facing you"
-        TrackingUi.LOST -> frame.hint ?: "Tracking lost. Move back to where you were."
-        TrackingUi.PLACED -> if (frame.flipping) "Turning the robot over…" else null
+        TrackingUi.INITIALIZING -> frame.hint ?: "Move the phone slowly to start tracking"
+        TrackingUi.FIND_FLOOR -> "Point at the floor around the robot and move slowly"
+        TrackingUi.READY_TO_PLACE -> if (isVirtual) "Tap the floor where the robot should be" else "Tap the middle of the robot's top"
+        TrackingUi.SEARCHING -> frame.hint ?: "Point the camera at the robot · it's found automatically"
+        TrackingUi.LOST -> frame.hint ?: "Tracking lost. Point back at the robot."
+        TrackingUi.PLACED -> when {
+            frame.flipping -> "Turning the robot over…"
+            aligning -> frame.hint ?: "Drag to move · twist with two fingers to turn · fit the ring to the robot"
+            else -> null
+        }
     }
-    if (width <= 0 || height <= 0) return OverlayPacket(status)
+    if (width <= 0 || height <= 0 || aligning) return OverlayPacket(status)
     val byPart = parts.associateBy { it.part }
     val focus = fix?.step?.part
     val labels = mutableListOf<OverlayLabel>()
+    fun argb(c: Color) = c.toArgb().toLong() and 0xFFFFFFFFL
     frame.parts.forEach { (part, p) ->
         if (!p.visible) return@forEach
         val s = byPart[part] ?: return@forEach
         val isFocus = part == focus
         if (fix != null && !isFocus) return@forEach
         val underneath = part in frame.hidden
-        // Show problems even when they are underneath; show healthy parts only on the visible face.
-        if (fix == null && s.level == PartStatus.Level.OK &&
-            (underneath || part !in setOf(RobotPart.NAV_CAMERA, RobotPart.DUSTBIN, RobotPart.MAIN_BRUSH, RobotPart.LEFT_WHEEL, RobotPart.RIGHT_WHEEL))
-        ) return@forEach
+        val priority = when {
+            isFocus -> 0
+            s.level == PartStatus.Level.FAULT -> 2
+            s.level == PartStatus.Level.WARN -> 4
+            else -> 6
+        }
+        if (priority == 6 && (!showAll || underneath)) return@forEach
+        if (priority == 4 && !showAll && underneath) return@forEach
         val color = if (isFocus) Palette.Fault else Palette.level(s.level)
-        val where = if (underneath) " (underneath)" else ""
-        val text = if (isFocus) cueText(fix!!.step.cue, part) + where else "${part.displayName}$where · ${s.label}"
-        labels += OverlayLabel(p.x / width, p.y / height, text, color.toArgb().toLong() and 0xFFFFFFFFL, isFocus || s.level == PartStatus.Level.FAULT)
+        val where = if (underneath) " (below)" else ""
+        val detail = s.label.substringBefore(" (").let { if (it.length > 26) it.take(25) + "…" else it }
+        val text = if (isFocus) cueText(fix!!.step.cue, part) else "${part.displayName}$where · $detail"
+        labels += OverlayLabel(p.x / width, p.y / height, text, argb(color), isFocus || s.level == PartStatus.Level.FAULT, priority, part.name)
     }
     // Live status tag floating above the robot.
     val h = frame.hud
     if (hud != null && h != null && h.visible && !frame.flipping) {
-        labels += OverlayLabel(h.x / width, h.y / height, hud.first, hud.second.toArgb().toLong() and 0xFFFFFFFFL, hud.second == Palette.Fault)
+        labels += OverlayLabel(h.x / width, h.y / height, hud.first, argb(hud.second), false, 3, "hud")
     }
     annotations.forEach { a ->
         val p = frame.marks[a.id] ?: return@forEach
         if (!p.visible) return@forEach
-        labels += OverlayLabel(p.x / width, p.y / height, a.label, Palette.Warn.toArgb().toLong() and 0xFFFFFFFFL, true)
+        labels += OverlayLabel(p.x / width, p.y / height, a.label, argb(Palette.Warn), true, 1, "mark-${a.id}")
     }
     return OverlayPacket(status, labels)
 }
 
+/**
+ * Draws the AR labels without overlaps (most important first), smoothed against tracking jitter,
+ * each tied to its point by a short leader line. Drag / twist gestures adjust the robot alignment.
+ */
 @Composable
-private fun ArOverlay(packet: OverlayPacket, onTap: (Float, Float) -> Unit, onSize: (IntSize) -> Unit) {
+private fun ArOverlay(
+    packet: OverlayPacket,
+    avoidTopPx: Float,
+    avoidBottomPx: Float,
+    maxLabels: Int,
+    onTap: (Float, Float) -> Unit,
+    onTransform: (Float, Float, Float) -> Unit,
+    onSize: (IntSize) -> Unit,
+) {
     var size by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+    val smoother = remember { com.spatialremoteassist.core.ar.ScreenSmoother(alpha = 0.35f, snapPx = with(density) { 90.dp.toPx() }) }
+    val slots = remember { HashMap<String, Int>() }
     Box(
         Modifier.fillMaxSize().onSizeChanged { size = it; onSize(it) }
-            .pointerInput(Unit) { detectTapGestures { o -> onTap(o.x, o.y) } },
+            .pointerInput(Unit) { detectTapGestures { o -> onTap(o.x, o.y) } }
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, _, rotation -> onTransform(pan.x, pan.y, rotation) }
+            },
     ) {
         Pill(
-            packet.status ?: "Robot recognised · tracking",
+            packet.status ?: "Locked to the robot · tracking",
             if (packet.status == null) Palette.Accent else Palette.Warn,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 88.dp),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 88.dp, start = 16.dp, end = 16.dp),
             live = packet.status == null,
         )
-        LabelLayer(packet.labels, size.width.toFloat(), size.height.toFloat(), 0f, 0f, size)
+        if (size.width > 0) {
+            val charPx = with(density) { 7.6.dp.toPx() }
+            val padPx = with(density) { 40.dp.toPx() }
+            val hPx = with(density) { 34.dp.toPx() }
+            val w = size.width.toFloat(); val hgt = size.height.toFloat()
+            val items = packet.labels.map { l ->
+                val (sx, sy) = smoother.smooth(l.key, l.x * w, l.y * hgt)
+                com.spatialremoteassist.core.ar.LabelLayout.Item(
+                    l.key, sx, sy,
+                    com.spatialremoteassist.core.ar.LabelLayout.estimateWidth(l.text, charPx, padPx).coerceAtMost(w * 0.8f), hPx, l.priority,
+                )
+            }
+            smoother.retain(packet.labels.map { it.key }.toSet())
+            val avoid = listOf(
+                com.spatialremoteassist.core.ar.LabelLayout.Rect(0f, 0f, w, avoidTopPx),
+                com.spatialremoteassist.core.ar.LabelLayout.Rect(0f, hgt - avoidBottomPx, w, hgt),
+            )
+            val placed = com.spatialremoteassist.core.ar.LabelLayout.place(items, w, hgt, avoid, maxLabels, preferred = slots)
+            slots.clear(); placed.forEach { slots[it.key] = it.slot }
+            val byKey = packet.labels.associateBy { it.key }
+            val widths = items.associate { it.key to it.width }
+            Canvas(Modifier.fillMaxSize()) {
+                placed.forEach { pl ->
+                    val l = byKey[pl.key] ?: return@forEach
+                    val c = Color(l.colorArgb)
+                    val boxCx = pl.x + (widths[pl.key] ?: 0f) / 2
+                    val boxCy = pl.y + hPx / 2
+                    drawLine(c.copy(alpha = 0.8f), androidx.compose.ui.geometry.Offset(pl.anchorX, pl.anchorY), androidx.compose.ui.geometry.Offset(boxCx, boxCy), strokeWidth = 2.5f)
+                }
+            }
+            placed.forEach { pl ->
+                val l = byKey[pl.key] ?: return@forEach
+                LabelChip(l, pl.x, pl.y, pl.anchorX, pl.anchorY, widths[pl.key] ?: 0f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabelChip(l: OverlayLabel, x: Float, y: Float, ax: Float, ay: Float, widthPx: Float) {
+    val density = LocalDensity.current
+    val color = Color(l.colorArgb)
+    Box(
+        Modifier.offset { IntOffset((ax - with(density) { 16.dp.toPx() }).roundToInt(), (ay - with(density) { 16.dp.toPx() }).roundToInt()) }.size(32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        PulseDot(color, live = l.strong, size = 12.dp)
+        Box(Modifier.size(12.dp).border(2.dp, Color.White, CircleShape))
+    }
+    Row(
+        Modifier
+            .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+            .width(with(density) { widthPx.toDp() })
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (l.strong) Brush.linearGradient(listOf(color, color.copy(alpha = 0.8f))) else Brush.linearGradient(listOf(Palette.Scrim, Palette.Scrim)))
+            .border(1.dp, if (l.strong) Color(0x40FFFFFF) else color.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (!l.strong) Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+        Text(
+            l.text, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            color = if (l.strong) Color(0xFF14080A) else Palette.Text, fontSize = 13.sp,
+            fontWeight = if (l.strong) FontWeight.ExtraBold else FontWeight.SemiBold,
+        )
     }
 }
 
@@ -525,25 +663,41 @@ private fun FixSheet(vm: AssistViewModel, f: GuidedFixState) {
 }
 
 /**
- * Hooks the AR view to the live call: streams the rendered view, sends the labels about
- * 15 times a second, and turns the expert's taps on the video into marks on the robot.
+ * Hooks the AR view to the live call: streams the screen exactly as the technician sees it
+ * (camera, 3D drawing, labels and panels) about 12 times a second, records the camera pose for
+ * each streamed frame, and turns the expert's taps and drawings into marks in the room.
  */
 @Composable
-private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: OverlayPacket) {
+private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: OverlayPacket, view: android.view.View?) {
     val call by vm.call.collectAsState()
     val latest = androidx.compose.runtime.rememberUpdatedState(packet)
     DisposableEffect(renderer, call) {
-        renderer.frameSink = call?.frameSink
+        renderer.frameSink = null
         renderer.onMark = { point, label -> vm.markOnRobot(point, label) }
         renderer.onSketch = { sketch -> vm.placeSketch(sketch) }
         renderer.onSketchMissed = { android.os.Handler(android.os.Looper.getMainLooper()).post { vm.sketchMissed() } }
-        onDispose { renderer.frameSink = null }
+        onDispose { }
     }
-    LaunchedEffect(call) {
+    LaunchedEffect(call, view) {
         val c = call ?: return@LaunchedEffect
-        while (true) {
-            c.sendOverlay(latest.value.copy(frameId = renderer.latestFrameId))
-            kotlinx.coroutines.delay(66)
+        val v = view ?: return@LaunchedEffect
+        val capture = com.spatialremoteassist.app.ar.ScreenCapture(targetWidth = 640)
+        try {
+            while (true) {
+                val started = System.nanoTime()
+                capture.capture(v)?.let { (buf, w, h) ->
+                    val id = renderer.markVideoFrame()
+                    val status = latest.value.status
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        c.frameSink.onFrame(buf, w, h, System.nanoTime())
+                        c.sendOverlay(OverlayPacket(status, emptyList(), frameId = id))
+                    }
+                }
+                val spent = (System.nanoTime() - started) / 1_000_000
+                kotlinx.coroutines.delay((80 - spent).coerceAtLeast(10))
+            }
+        } finally {
+            capture.release()
         }
     }
     LaunchedEffect(renderer) {
@@ -551,5 +705,38 @@ private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: Ov
     }
     LaunchedEffect(renderer) {
         vm.sketchRequests.collect { r -> renderer.requestSketch(r) }
+    }
+}
+
+/** Viewfinder while the app looks for the robot: corner brackets and a sweeping scan line. */
+@Composable
+private fun ScanReticle(found: Boolean) {
+    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "scan")
+    val sweep by t.animateFloat(
+        0f, 1f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1600), androidx.compose.animation.core.RepeatMode.Reverse),
+        label = "sweep",
+    )
+    val color = if (found) Palette.Accent else Color.White
+    Canvas(Modifier.fillMaxSize()) {
+        val side = minOf(size.width, size.height) * 0.62f
+        val left = (size.width - side) / 2; val top = (size.height - side) / 2 - size.height * 0.04f
+        val arm = side * 0.16f
+        val w = 5f
+        val cap = androidx.compose.ui.graphics.StrokeCap.Round
+        val c = color.copy(alpha = 0.9f)
+        fun o(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x, y)
+        listOf(o(left, top) to (1f to 1f), o(left + side, top) to (-1f to 1f), o(left, top + side) to (1f to -1f), o(left + side, top + side) to (-1f to -1f))
+            .forEach { (p, d) ->
+                drawLine(c, p, o(p.x + arm * d.first, p.y), w, cap)
+                drawLine(c, p, o(p.x, p.y + arm * d.second), w, cap)
+            }
+        if (!found) {
+            val y = top + side * sweep
+            drawLine(
+                androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Palette.Accent.copy(alpha = 0.7f), Color.Transparent), left, left + side),
+                o(left + 8f, y), o(left + side - 8f, y), 3f,
+            )
+        }
     }
 }

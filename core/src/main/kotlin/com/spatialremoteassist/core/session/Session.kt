@@ -216,7 +216,16 @@ object SessionCodec {
 
 /** One AR label as the owner's phone shows it, in 0..1 screen coordinates, mirrored on the expert's video. */
 @Serializable
-data class OverlayLabel(val x: Float, val y: Float, val text: String, val colorArgb: Long, val strong: Boolean)
+data class OverlayLabel(
+    val x: Float,
+    val y: Float,
+    val text: String,
+    val colorArgb: Long,
+    val strong: Boolean,
+    /** Lower shows first when space is short. */
+    val priority: Int = 5,
+    val key: String = text,
+)
 
 /** What the owner's AR view shows on top of the camera, sent to the expert alongside the video. */
 @Serializable

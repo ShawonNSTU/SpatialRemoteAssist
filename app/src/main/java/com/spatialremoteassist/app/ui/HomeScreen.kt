@@ -121,6 +121,7 @@ private fun OwnerHome(vm: AssistViewModel, navigate: (Screen) -> Unit) {
             )
         }
 
+        ArModePicker(vm)
         if (vm.canPickScenario) ScenarioPicker(vm)
         Spacer(Modifier.height(8.dp))
     }
@@ -229,21 +230,42 @@ private fun ScenarioPicker(vm: AssistViewModel) {
             Text("Robot's simulated issue", color = Palette.Faint, fontSize = 12.sp)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            scenarios.forEach { (fault, label) ->
-                val selected = current == fault
-                Box(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .then(if (selected) Modifier.background(Palette.AccentGradient) else Modifier.background(Palette.Card))
-                        .border(1.dp, if (selected) Color.Transparent else Palette.Line, RoundedCornerShape(50))
-                        .clickable { vm.selectScenario(fault) }
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                ) {
-                    Text(
-                        label, color = if (selected) Palette.OnAccent else Palette.Text, fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                    )
-                }
-            }
+            scenarios.forEach { (fault, label) -> Chip(label, current == fault) { vm.selectScenario(fault) } }
+        }
+    }
+}
+
+@Composable
+private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(50))
+            .then(if (selected) Modifier.background(Palette.AccentGradient) else Modifier.background(Palette.Card))
+            .border(1.dp, if (selected) Color.Transparent else Palette.Line, RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+    ) {
+        Text(
+            label, color = if (selected) Palette.OnAccent else Palette.Text, fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+        )
+    }
+}
+
+/** Real robot in front of you (AR outlines fitted to it) or a full 3D model (no robot needed). */
+@Composable
+private fun ArModePicker(vm: AssistViewModel) {
+    val model by vm.virtualModel.collectAsState()
+    GlassCard(Modifier.fillMaxWidth(), padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "AR MODE", color = Palette.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = 1.4.sp, modifier = Modifier.weight(1f),
+            )
+            Text(if (model) "No robot needed" else "Tap the robot's top, then fit", color = Palette.Faint, fontSize = 12.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Real robot", !model) { vm.setVirtualModel(false) }
+            Chip("3D model", model) { vm.setVirtualModel(true) }
         }
     }
 }

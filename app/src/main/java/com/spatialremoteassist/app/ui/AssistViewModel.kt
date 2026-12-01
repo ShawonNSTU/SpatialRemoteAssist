@@ -441,6 +441,15 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     val driveReset: StateFlow<Int> = _driveReset.asStateFlow()
     val canPickScenario: Boolean get() = graph.virtualRobot != null
 
+    private val _virtualModel = MutableStateFlow(false)
+    /** False: AR aligns to the real robot in the room. True: a 3D robot is drawn (no robot available). */
+    val virtualModel: StateFlow<Boolean> = _virtualModel.asStateFlow()
+    fun setVirtualModel(on: Boolean) { _virtualModel.value = on }
+
+    private val _showAllLabels = MutableStateFlow(false)
+    val showAllLabels: StateFlow<Boolean> = _showAllLabels.asStateFlow()
+    fun toggleAllLabels() { _showAllLabels.value = !_showAllLabels.value }
+
     fun selectScenario(fault: VirtualFault) {
         val robot = graph.virtualRobot ?: return
         robot.reset(fault)

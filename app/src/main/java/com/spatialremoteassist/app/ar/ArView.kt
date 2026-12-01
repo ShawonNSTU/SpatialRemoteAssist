@@ -53,6 +53,17 @@ fun rememberArSession(cameraGranted: Boolean): ArAvailability {
                 ArCoreApk.InstallStatus.INSTALL_REQUESTED -> { installRequested = true; ArAvailability.Checking }
                 ArCoreApk.InstallStatus.INSTALLED -> {
                     val session = Session(context)
+                    // The sharpest camera image the GPU path offers at 30 fps (the default is
+                    // often 640x480, which looks soft on a tablet and in the expert's video).
+                    runCatching {
+                        val filter = com.google.ar.core.CameraConfigFilter(session).apply {
+                            targetFps = java.util.EnumSet.of(com.google.ar.core.CameraConfig.TargetFps.TARGET_FPS_30)
+                            facingDirection = com.google.ar.core.CameraConfig.FacingDirection.BACK
+                        }
+                        session.getSupportedCameraConfigs(filter)
+                            .maxByOrNull { it.textureSize.width * it.textureSize.height }
+                            ?.let { session.cameraConfig = it }
+                    }
                     session.configure(
                         Config(session).apply {
                             updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
@@ -84,7 +95,7 @@ fun rememberArSession(cameraGranted: Boolean): ArAvailability {
 
 /** Camera view with the robot drawn in AR. Pauses and resumes with the screen's lifecycle. */
 @Composable
-fun ArSurface(session: Session, renderer: ArRenderer, modifier: Modifier = Modifier) {
+fun ArSurface(session: Session, renderer: ArRenderer, modifier: Modifier = Modifier, onView: (GLSurfaceView) -> Unit = {}) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     val view = remember {
@@ -120,7 +131,7 @@ fun ArSurface(session: Session, renderer: ArRenderer, modifier: Modifier = Modif
             pause()
         }
     }
-    AndroidView(factory = { view }, modifier = modifier)
+    AndroidView(factory = { view.also(onView) }, modifier = modifier)
 }
 
 @Suppress("DEPRECATION")

@@ -53,10 +53,15 @@ Saved notes are under **Service reports** on the technician's home screen.
 
 The PoC anchors everything in the real room with ARCore, not on the screen:
 
+- **Finds the robot by itself.** The app knows which robot it is serving (from the device profile: a Samsung POWERbot, 36 cm across, top 9 cm high, dust-bin turret at the back). On phones with ARCore depth it turns the depth map into a 3D point cloud a few times a second and looks for the one object of that size whose top sits at that height above the floor (`RobotFinder` in `core`). A circle fit finds the centre even when half the robot is out of view, and the raised turret tells front from back. Three agreeing detections place the AR fit, so a passing chair never does. There's no floor scan, no tap, no marker and no trained model. If the turret is hidden, it asks for one two-finger twist.
+- **Stays on the robot.** After placement it keeps checking a couple of times a second and glides the fit back if tracking drifted. The anchor is re-attached to the floor plane, and its pose is low-pass filtered so ARCore's small corrections don't show as shaking. Labels are smoothed, kept off the panels, limited to the important few and stick to their side.
+- **Fallback.** Phones without depth (or when detection can't see the robot after a few seconds) use "tap the robot's top", then drag/twist to fit and Lock. The **AR mode** switch on the home screen also offers a full 3D model for demos without the robot.
+- **Expert sees exactly the technician's screen.** The composed AR view (camera, 3D, labels) is streamed, sized without cropping on the tablet, and every expert drawing is cast from the camera pose of the frame they drew on.
+
 - **World anchors on real surfaces.** An expert drawing is cast from the camera pose of the exact video frame the expert saw. It's tested against ARCore's model of the room: floor, tables and walls (horizontal and vertical planes), depth points on any object when the phone supports the Depth API, and feature points. An ARCore **Anchor** is created where it lands, and ARCore keeps refining it as tracking improves, so the mark stays put as the technician walks around.
 - **Aligned to the surface.** Each anchor's +Y is the surface normal, so a circle lies flat on the floor, on a table or upright on a wall, and the "look here" marker stands off the surface.
 - **No robot needed for marking.** Drawings work before the robot is placed. If nothing is recognised under a drawing, it falls back to the floor under the robot; if that isn't there either, the technician is asked to scan the area.
-- **Depth occlusion.** On phones with ARCore depth, real objects in front hide the virtual robot, its path and the drawings, so they look like part of the room. The AR screen shows "Depth on" when it's active.
+- **Depth occlusion.** In 3D-model mode, on phones with ARCore depth, real objects in front hide the virtual robot and its path. Guides drawn on the real robot and the expert's drawings are not occluded (depth noise at that distance made them flicker).
 - **Shared spatial session.** Drawings are stored in their anchor's frame and shared through the session (undo, clear, resolution note); the expert sees them pinned in the live video.
 
 ## What's in the POC

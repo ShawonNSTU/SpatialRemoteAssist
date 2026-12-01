@@ -11,6 +11,10 @@ import com.google.ar.core.Session
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import com.spatialremoteassist.core.ar.ArMath
+import com.spatialremoteassist.core.ar.RobotAlignment
+import com.spatialremoteassist.core.ar.RobotFinder
+import com.spatialremoteassist.core.ar.RobotLock
+import com.spatialremoteassist.core.ar.RobotSpec
 import com.spatialremoteassist.core.ar.CameraPose
 import com.spatialremoteassist.core.ar.RobotPath
 import com.spatialremoteassist.core.ar.Sketching
@@ -34,7 +38,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class TrackingUi { INITIALIZING, FIND_FLOOR, READY_TO_PLACE, PLACED, LOST }
+enum class TrackingUi { INITIALIZING, FIND_FLOOR, READY_TO_PLACE, SEARCHING, PLACED, LOST }
 
 /** What the Compose overlay needs from the last rendered frame, in surface pixels. */
 data class OverlayFrame(
@@ -59,9 +63,204 @@ data class OverlayFrame(
  */
 class ArRenderer(
     private val session: Session,
-    private val drawVirtualRobot: Boolean,
+    virtualModel: Boolean,
     private val displayRotation: () -> Int,
 ) : GLSurfaceView.Renderer {
+
+    /**
+     * True: draw the 3D POWERbot (no robot in the room). False (real robot): draw only an outline that
+     * the technician aligns to the real robot, plus highlights on its parts.
+     */
+    @Volatile var drawVirtualRobot: Boolean = virtualModel
+
+    // ---- aligning the AR frame to a real robot ----
+    /** True while the technician is fitting the outline to the real robot (drag / twist), false once locked. */
+    @Volatile var aligning: Boolean = false
+        private set
+    private val adjustments = ConcurrentLinkedQueue<Triple<Float, Float, Float>>()
+    /** Drag by (dx, dy) pixels and rotate by [degrees] on screen. */
+    fun adjust(dx: Float, dy: Float, degrees: Float) { if (aligning) adjustments.add(Triple(dx, dy, degrees)) }
+    fun lockAlignment() { aligning = false; lockRequested = true }
+    @Volatile private var lockRequested = false
+    private var smoothHome: FloatArray? = null
+
+    /**
+     * The anchor's pose, low-pass filtered: ARCore refines anchors as it learns the room, and
+     * those small corrections otherwise show up as the overlay shaking. Big jumps (re-placing,
+     * dragging) are taken at once.
+     */
+    private fun smoothedHome(a: Anchor): FloatArray {
+        val target = FloatArray(16).also { a.pose.toMatrix(it, 0) }
+        val prev = smoothHome
+        if (prev == null || aligning) { smoothHome = target; return target }
+        val dx = target[12] - prev[12]; val dy = target[13] - prev[13]; val dz = target[14] - prev[14]
+        val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+        val rot = kotlin.math.abs(target[0] - prev[0]) + kotlin.math.abs(target[2] - prev[2])
+        if (dist > 0.12f || rot > 0.3f) { smoothHome = target; return target }
+        val k = 0.18f
+        val out = FloatArray(16) { i -> prev[i] + (target[i] - prev[i]) * k }
+        // Keep the rotation part orthonormal (only yaw is used, so re-normalise the X and Z axes).
+        fun norm(i: Int) { val l = kotlin.math.sqrt(out[i] * out[i] + out[i + 1] * out[i + 1] + out[i + 2] * out[i + 2]).coerceAtLeast(1e-6f); out[i] /= l; out[i + 1] /= l; out[i + 2] /= l }
+        norm(0); norm(4); norm(8)
+        smoothHome = out
+        return out
+    }
+
+    /** Re-attaches the robot's anchor to the floor plane under it, which ARCore keeps steadier. */
+    private fun attachToFloor(frame: com.google.ar.core.Frame) {
+        if (!lockRequested) return
+        lockRequested = false
+        val a = anchor ?: return
+        val pose = a.pose
+        val plane = session.getAllTrackables(Plane::class.java).firstOrNull {
+            it.trackingState == TrackingState.TRACKING && it.subsumedBy == null &&
+                it.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
+                kotlin.math.abs(it.centerPose.ty() - pose.ty()) < 0.08f &&
+                it.isPoseInPolygon(Pose.makeTranslation(pose.tx(), it.centerPose.ty(), pose.tz()))
+        } ?: return
+        val next = runCatching { plane.createAnchor(pose) }.getOrNull() ?: return
+        a.detach()
+        anchor = next
+    }
+    fun startAligning() { if (anchor != null) aligning = true }
+
+    // ---- finding the real robot by itself (depth + the model's known shape) ----
+
+    /** The robot model, from the device profile: size, top height and where its turret is. */
+    @Volatile var spec: RobotSpec = RobotSpec.POWERBOT
+    private val depthEnabled by lazy { runCatching { session.config.depthMode != com.google.ar.core.Config.DepthMode.DISABLED }.getOrDefault(false) }
+    /** True when this phone can find the robot by itself; otherwise the technician taps it. */
+    val canAutoFind: Boolean get() = depthEnabled && !drawVirtualRobot
+    private val finderThread = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "robot-finder").apply { isDaemon = true } }
+    private val finderBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private class FinderOut(val detection: RobotFinder.Detection?)
+    private val finderOut = java.util.concurrent.atomic.AtomicReference<FinderOut?>(null)
+    private val placeLock = RobotLock(needed = 3, agreeM = 0.05f)
+    private val healLock = RobotLock(needed = 4, agreeM = 0.04f)
+    private var finderFrame = 0L
+    private var finderFloorY: Float? = null
+    private var searchStartNs = 0L
+    /** The technician moved the fit by hand: don't second-guess position (or turn) from then on. */
+    @Volatile private var manualMove = false
+    @Volatile private var manualTurn = false
+    /** How the robot was placed, for the on-screen status. */
+    @Volatile var placedAutomatically = false
+        private set
+    @Volatile var frontDetected = false
+        private set
+
+    private fun runFinder(frame: com.google.ar.core.Frame) {
+        finderOut.getAndSet(null)?.let { onDetection(frame, it.detection) }
+        finderFrame++
+        val wanted = anchor == null || (!aligning && !manualMove && !driving && targetOrientation == RobotOrientation.UPRIGHT)
+        // About 6 looks a second while searching, 2 a second once placed (just to correct drift).
+        val every = if (anchor == null) 5L else 15L
+        if (!wanted || finderFrame % every != 0L || !finderBusy.compareAndSet(false, true)) return
+        val cam = frame.camera.pose
+        val points = runCatching { depthPoints(frame) }.getOrNull()
+        if (points == null || points.size < 200) { finderBusy.set(false); return }
+        val known = floorHeight(cam.ty())
+        val robotSpec = spec
+        finderThread.execute {
+            val d = runCatching { RobotFinder.find(points, cam.ty(), robotSpec, known) }.getOrNull()
+            finderOut.set(FinderOut(d))
+            finderBusy.set(false)
+        }
+    }
+
+    private fun onDetection(frame: com.google.ar.core.Frame, d: RobotFinder.Detection?) {
+        if (d != null) finderFloorY = d.floorY
+        val a = anchor
+        if (a == null) {
+            val settled = placeLock.offer(d) ?: return
+            val cam = frame.camera.pose
+            frontDetected = settled.yaw != null
+            robotYaw = settled.yaw ?: RobotAlignment.yawToward(settled.centre, Vec3(cam.tx(), cam.ty(), cam.tz()))
+            anchor = session.createAnchor(Pose(floatArrayOf(settled.centre.x, settled.centre.y, settled.centre.z), RobotAlignment.yawQuat(robotYaw)))
+            placedAutomatically = true
+            // Front seen: done. Front not seen (turret hidden): ask for one twist.
+            aligning = !frontDetected
+            lockRequested = frontDetected
+            placeLock.reset(); healLock.reset()
+            return
+        }
+        // Placed: quietly follow the real robot if tracking drifted (or it was nudged).
+        if (aligning || manualMove || driving) { healLock.reset(); return }
+        val settled = healLock.offer(d) ?: return
+        val p = a.pose
+        val off = kotlin.math.hypot(settled.centre.x - p.tx(), settled.centre.z - p.tz())
+        val newYaw = settled.yaw?.takeIf { !manualTurn && RobotLock.angleBetween(it, robotYaw) in 0.15f..1.2f }
+        if (off in 0.025f..0.5f || newYaw != null) {
+            if (newYaw != null) robotYaw = newYaw
+            val c = if (off >= 0.025f) settled.centre else Vec3(p.tx(), p.ty(), p.tz())
+            val next = session.createAnchor(Pose(floatArrayOf(c.x, c.y, c.z), RobotAlignment.yawQuat(robotYaw)))
+            a.detach()
+            anchor = next
+            lockRequested = true
+        }
+        healLock.reset()
+    }
+
+    /**
+     * The depth map as world points, a few thousand of them. The depth image lines up with the
+     * camera image, so the camera image's lens values (scaled) turn pixels into rays.
+     */
+    private fun depthPoints(frame: com.google.ar.core.Frame): List<Vec3>? {
+        val image = try { frame.acquireDepthImage16Bits() } catch (e: Exception) { return null }
+        image.use { img ->
+            val w = img.width; val h = img.height
+            val plane = img.planes[0]
+            val buf = plane.buffer.order(java.nio.ByteOrder.nativeOrder())
+            val row = plane.rowStride; val px = plane.pixelStride
+            val intr = frame.camera.imageIntrinsics
+            val dims = intr.imageDimensions
+            val f = intr.focalLength; val c = intr.principalPoint
+            val sx = w.toFloat() / dims[0]; val sy = h.toFloat() / dims[1]
+            val fx = f[0] * sx; val fy = f[1] * sy; val cx = c[0] * sx; val cy = c[1] * sy
+            val pose = frame.camera.pose
+            val step = maxOf(1, w / 128)
+            val out = ArrayList<Vec3>((w / step) * (h / step))
+            val local = FloatArray(3)
+            var v = 0
+            while (v < h) {
+                var u = 0
+                while (u < w) {
+                    val mm = buf.getShort(v * row + u * px).toInt() and 0xFFFF
+                    if (mm in 150..3000) {
+                        val z = mm / 1000f
+                        local[0] = (u - cx) / fx * z
+                        local[1] = -(v - cy) / fy * z
+                        local[2] = -z
+                        val wp = pose.transformPoint(local)
+                        out += Vec3(wp[0], wp[1], wp[2])
+                    }
+                    u += step
+                }
+                v += step
+            }
+            return out
+        }
+    }
+
+    /** While searching: a ring settling onto the robot as detections agree. */
+    private fun drawCandidate(viewProjection: FloatArray, view: FloatArray, seconds: Float) {
+        val c = placeLock.candidate ?: return
+        val ring = topRing ?: return
+        val model = ArMath.multiply(
+            ArMath.translation(Vec3(c.centre.x, c.floorY + spec.topHeightM + 0.004f, c.centre.z)),
+            ArMath.rotationY(c.yaw ?: 0f),
+        )
+        val m = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
+        val pulse = 0.5f + 0.5f * sin(seconds * 6f)
+        blend(true)
+        meshProgram.draw(ring, m, model, floatArrayOf(0.37f, 0.88f, 0.83f), 0.3f + 0.5f * placeLock.progress * (0.6f + 0.4f * pulse), flat = true, view = view)
+        blend(false)
+    }
+    private var robotYaw = 0f
+    private var topRing: Mesh? = null
+    private var footRing: Mesh? = null
+    private var frontArrow: Mesh? = null
+    private var highlightRing: Mesh? = null
 
     private val background = BackgroundRenderer()
     private val meshProgram = MeshProgram()
@@ -144,6 +343,10 @@ class ArRenderer(
         shadowMesh = RobotGeometry.shadow()
         ring = RobotGeometry.floorRing(0.19f, 0.205f, floatArrayOf(0.37f, 0.88f, 0.83f))
         pin = RobotGeometry.pinCone()
+        topRing = RobotGeometry.floorRing(0.172f, 0.184f, floatArrayOf(0.37f, 0.88f, 0.83f))
+        footRing = RobotGeometry.floorRing(0.186f, 0.215f, floatArrayOf(0.37f, 0.88f, 0.83f))
+        frontArrow = RobotGeometry.arrowHead(Vec3(0f, 0f, 0.05f), Vec3(0f, 0f, 0.16f), 0.08f)
+        highlightRing = RobotGeometry.floorRing(0.03f, 0.042f, floatArrayOf(1f, 0.42f, 0.37f))
         val lifted = RobotPath.points.map { it.copy(y = 0.003f) }
         pathMesh = RobotGeometry.ribbon(lifted, 0.035f, dash = 0.06f)
         pathGlow = RobotGeometry.ribbon(lifted, 0.09f)
@@ -157,6 +360,20 @@ class ArRenderer(
         GLES20.glViewport(0, 0, w, h)
         depth.viewport(w, h)
         session.setDisplayGeometry(displayRotation(), w, h)
+    }
+
+    /**
+     * Records the camera pose for a video frame captured from the screen right now, so an expert's
+     * drawing on that frame is cast from where the phone actually was. Returns the frame's id.
+     */
+    fun markVideoFrame(): Long {
+        val v = lastView ?: return latestFrameId
+        val p = lastProjection ?: return latestFrameId
+        synchronized(poses) {
+            latestFrameId++
+            poses[latestFrameId] = CameraPose(v.copyOf(), p.copyOf())
+        }
+        return latestFrameId
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -175,11 +392,7 @@ class ArRenderer(
             if (!captured) done()
         }
         frameSink?.let { sink ->
-            if (capture.maybeCapture(width, height, sink)) {
-                val v = lastView; val p = lastProjection
-                latestFrameId++
-                if (v != null && p != null) poses[latestFrameId] = CameraPose(v, p)
-            }
+            if (capture.maybeCapture(width, height, sink)) markVideoFrame()
         }
     }
 
@@ -191,6 +404,8 @@ class ArRenderer(
 
         if (resetRequested) {
             anchor?.detach(); anchor = null; resetRequested = false; taps.clear(); driveDistance = 0f
+            placeLock.reset(); healLock.reset(); manualMove = false; manualTurn = false
+            placedAutomatically = false; frontDetected = false; aligning = false; smoothHome = null; searchStartNs = 0L
         }
 
         if (camera.trackingState != TrackingState.TRACKING) {
@@ -210,6 +425,9 @@ class ArRenderer(
         }
 
         taps.poll()?.let { (x, y) -> if (anchor == null) placeAnchor(frame, x, y) }
+        applyAdjustments(frame)
+        if (canAutoFind) runFinder(frame)
+        attachToFloor(frame)
 
         val view = FloatArray(16).also { camera.getViewMatrix(it, 0) }
         val projection = FloatArray(16).also { camera.getProjectionMatrix(it, 0, 0.05f, 30f) }
@@ -226,7 +444,7 @@ class ArRenderer(
         while (true) {
             val r = sketchRequests.poll() ?: break
             // The expert saw the video a moment ago: use the camera pose from then.
-            val pose = poses[r.frameId - 1] ?: poses[r.frameId] ?: CameraPose(view, projection)
+            val pose = synchronized(poses) { poses[r.frameId] } ?: CameraPose(view, projection)
             val homePose = a?.let { FloatArray(16).also { m -> it.pose.toMatrix(m, 0) } }
             // A drawing that can't be placed is reported, never allowed to stop the AR view.
             runCatching { pinSketch(frame, r, pose, homePose) }.onFailure {
@@ -235,9 +453,24 @@ class ArRenderer(
             }
         }
 
+        // Real objects hide the 3D model (when the phone measures depth); nothing else is occluded.
+        meshProgram.depth = if (drawVirtualRobot) depth else null
         if (a == null) {
+            smoothHome = null
+            meshProgram.depth = null
             drawSketches(viewProjection, view, seconds)
-            _overlay.value = OverlayFrame(if (floorFound) TrackingUi.READY_TO_PLACE else TrackingUi.FIND_FLOOR)
+            if (canAutoFind) {
+                drawCandidate(viewProjection, view, seconds)
+                if (searchStartNs == 0L) searchStartNs = now
+                val hint = when {
+                    placeLock.candidate != null -> "${spec.model} found · hold steady"
+                    now - searchStartNs > 7_000_000_000L -> "Can't see it yet: step back so the whole robot is in view, or tap its top"
+                    else -> null
+                }
+                _overlay.value = OverlayFrame(TrackingUi.SEARCHING, hint)
+            } else {
+                _overlay.value = OverlayFrame(if (floorFound) TrackingUi.READY_TO_PLACE else TrackingUi.FIND_FLOOR)
+            }
             return
         }
 
@@ -247,7 +480,7 @@ class ArRenderer(
         flipAngle = if (abs(target - flipAngle) <= step) target else flipAngle + step * Math.signum(target - flipAngle)
         val flipping = flipAngle != target
 
-        val home = FloatArray(16).also { a.pose.toMatrix(it, 0) }
+        val home = smoothedHome(a)
         // Drive along the route once the robot is cleaning again.
         if (driveResetRequested) { driveDistance = 0f; driveResetRequested = false }
         if (driving && drawVirtualRobot) driveDistance = min(RobotPath.length, driveDistance + 0.22f * dt)
@@ -290,15 +523,13 @@ class ArRenderer(
                 meshProgram.draw(mesh, mvp, model, color, 1f, eye, light, view = view)
             }
         } else {
-            ring?.let { r ->
-                val ringMvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, anchorMatrix, 0) }
-                GLES20.glEnable(GLES20.GL_BLEND)
-                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-                meshProgram.draw(r, ringMvp, anchorMatrix, r.color, 0.8f)
-                GLES20.glDisable(GLES20.GL_BLEND)
-            }
+            // The guides sit on the real robot: depth would hide them behind the robot itself.
+            meshProgram.depth = null
+            drawRealRobotGuides(viewProjection, anchorMatrix, view, seconds)
         }
 
+        // Drawings lie on real surfaces; depth noise there only makes them flicker.
+        meshProgram.depth = null
         drawSketches(viewProjection, view, seconds)
 
         val orientation = targetOrientation
@@ -309,7 +540,7 @@ class ArRenderer(
         }
         val hidden = RobotPart.entries.filterNot { faceVisible(it, orientation) }.toSet()
         val parts = if (flipping) emptyMap() else RobotPart.entries.associateWith { part ->
-            val local = if (part in hidden) part.local.copy(y = if (orientation == RobotOrientation.UPRIGHT) h else 0f) else part.local
+            val local = if (part in hidden) part.local.copy(y = if (orientation == RobotOrientation.UPRIGHT) ArMath.BODY_TOP_M else 0f) else part.local
             ArMath.project(ArMath.robotToWorld(anchorMatrix, local, orientation), view, projection, width, height)
         }
         val markPoints = if (flipping) emptyMap() else marks.mapValues { (_, p) ->
@@ -317,7 +548,8 @@ class ArRenderer(
         }
         val centre = ArMath.project(ArMath.robotToWorld(anchorMatrix, Vec3(0f, h, 0f), RobotOrientation.UPRIGHT), view, projection, width, height)
         val hud = ArMath.project(ArMath.robotToWorld(anchorMatrix, Vec3(0f, 0.34f, 0f), RobotOrientation.UPRIGHT), view, projection, width, height)
-        _overlay.value = OverlayFrame(TrackingUi.PLACED, null, parts, hidden, markPoints, centre, flipping, hud)
+        val placedHint = if (aligning && placedAutomatically) "Robot found · twist with two fingers so the arrow points to its front, then Lock" else null
+        _overlay.value = OverlayFrame(TrackingUi.PLACED, placedHint, parts, hidden, markPoints, centre, flipping, hud)
     }
 
     private fun blend(on: Boolean) {
@@ -494,20 +726,114 @@ class ArRenderer(
         com.spatialremoteassist.core.model.PartSide.FRONT -> true
     }
 
+    /** Height of the floor: the lowest tracked upward-facing plane below the camera. */
+    private fun floorHeight(cameraY: Float): Float? = session.getAllTrackables(Plane::class.java)
+        .filter { it.trackingState == TrackingState.TRACKING && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING && it.centerPose.ty() < cameraY - 0.3f }
+        .minByOrNull { it.centerPose.ty() }?.centerPose?.ty()
+
+    private fun screenRay(x: Float, y: Float): Pair<Vec3, Vec3>? {
+        val v = lastView ?: return null
+        val p = lastProjection ?: return null
+        return Sketching.worldRay(com.spatialremoteassist.core.session.ScreenPt(x / width, y / height), CameraPose(v, p))
+    }
+
     private fun placeAnchor(frame: com.google.ar.core.Frame, x: Float, y: Float) {
-        val hit = frame.hitTest(x, y).firstOrNull { h ->
-            when (val t = h.trackable) {
-                is Plane -> t.type == Plane.Type.HORIZONTAL_UPWARD_FACING && t.isPoseInPolygon(h.hitPose)
-                is Point -> t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL
-                else -> false
-            }
-        } ?: return
-        // Face the robot's front bumper towards the camera so part labels line up with a real robot.
-        val p = hit.hitPose
         val cam = frame.camera.pose
-        val yaw = atan2(cam.tx() - p.tx(), cam.tz() - p.tz())
-        val pose = Pose(floatArrayOf(p.tx(), p.ty(), p.tz()), floatArrayOf(0f, sin(yaw / 2), 0f, cos(yaw / 2)))
-        anchor = session.createAnchor(pose)
+        val camPos = Vec3(cam.tx(), cam.ty(), cam.tz())
+        val centre: Vec3 = if (!drawVirtualRobot) {
+            // Real robot: the tap is on the robot's top, so meet the ray with the top's plane,
+            // not the floor behind the robot.
+            val floorY = floorHeight(cam.ty()) ?: finderFloorY ?: return
+            val (o, d) = screenRay(x, y) ?: return
+            RobotAlignment.centreFromTap(o, d, floorY) ?: return
+        } else {
+            val hit = frame.hitTest(x, y).firstOrNull { h ->
+                when (val t = h.trackable) {
+                    is Plane -> t.type == Plane.Type.HORIZONTAL_UPWARD_FACING && t.isPoseInPolygon(h.hitPose)
+                    is Point -> t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL
+                    else -> false
+                }
+            } ?: return
+            Vec3(hit.hitPose.tx(), hit.hitPose.ty(), hit.hitPose.tz())
+        }
+        // Face the robot's front towards the camera to start; the technician twists to match.
+        robotYaw = RobotAlignment.yawToward(centre, camPos)
+        anchor = session.createAnchor(Pose(floatArrayOf(centre.x, centre.y, centre.z), RobotAlignment.yawQuat(robotYaw)))
+        aligning = !drawVirtualRobot
+    }
+
+    /** Moves / rotates the anchored robot frame while the technician fits it to the real robot. */
+    private fun applyAdjustments(frame: com.google.ar.core.Frame) {
+        if (adjustments.isEmpty()) return
+        val a = anchor ?: run { adjustments.clear(); return }
+        val v = lastView ?: return
+        val p = lastProjection ?: return
+        var dx = 0f; var dy = 0f; var deg = 0f
+        while (true) { val (x, y, r) = adjustments.poll() ?: break; dx += x; dy += y; deg += r }
+        val pose = a.pose
+        var centre = Vec3(pose.tx(), pose.ty(), pose.tz())
+        if (dx != 0f || dy != 0f) manualMove = true
+        if (deg != 0f) manualTurn = true
+        if (dx != 0f || dy != 0f) {
+            // Where the centre of the robot's top is on screen now, moved by the drag.
+            val top = ArMath.project(centre + Vec3(0f, RobotAlignment.TOP_HEIGHT_M, 0f), v, p, width, height)
+            if (top.visible) {
+                val ray = screenRay(top.x + dx, top.y + dy)
+                if (ray != null) RobotAlignment.centreFromTap(ray.first, ray.second, centre.y)?.let { centre = it }
+            }
+        }
+        if (deg != 0f) {
+            // Turn the way the fingers turned, whatever angle the phone looks from.
+            fun screenAngle(yaw: Float): Float {
+                val c = ArMath.project(centre, v, p, width, height)
+                val f = ArMath.project(centre + Vec3(kotlin.math.sin(yaw) * 0.2f, 0f, kotlin.math.cos(yaw) * 0.2f), v, p, width, height)
+                return atan2(f.y - c.y, f.x - c.x)
+            }
+            val sign = Math.signum(screenAngle(robotYaw + 0.05f) - screenAngle(robotYaw)).takeIf { it != 0f } ?: 1f
+            robotYaw += Math.toRadians(deg.toDouble()).toFloat() * sign
+        }
+        val next = session.createAnchor(Pose(floatArrayOf(centre.x, centre.y, centre.z), RobotAlignment.yawQuat(robotYaw)))
+        a.detach()
+        anchor = next
+    }
+
+    /** Real robot: outline hugging its top and footprint, a front arrow, and pulsing rings on parts. */
+    private fun drawRealRobotGuides(viewProjection: FloatArray, anchorMatrix: FloatArray, view: FloatArray, seconds: Float) {
+        val pulse = 0.5f + 0.5f * sin(seconds * 4f)
+        val mvpAnchor = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, anchorMatrix, 0) }
+        val teal = floatArrayOf(0.37f, 0.88f, 0.83f)
+        blend(true)
+        val strong = aligning
+        topRing?.let {
+            val top = ArMath.multiply(anchorMatrix, ArMath.translation(Vec3(0f, RobotAlignment.TOP_HEIGHT_M, 0f)))
+            val m = FloatArray(16).also { x -> Matrix.multiplyMM(x, 0, viewProjection, 0, top, 0) }
+            meshProgram.draw(it, m, top, teal, if (strong) 0.55f + 0.4f * pulse else 0.45f, flat = true, view = view)
+            if (strong) frontArrow?.let { fa -> meshProgram.draw(fa, m, top, teal, 0.95f, flat = true, view = view) }
+        }
+        footRing?.let { meshProgram.draw(it, mvpAnchor, anchorMatrix, teal, if (strong) 0.35f else 0.18f, flat = true, view = view) }
+        // Fault and focus parts: pulsing rings where the part is (on the top for parts underneath).
+        val ring = highlightRing
+        if (ring != null && !strong) {
+            for (part in faultParts + warnParts) {
+                val visibleFace = when (part.side) {
+                    com.spatialremoteassist.core.model.PartSide.TOP -> targetOrientation == RobotOrientation.UPRIGHT
+                    com.spatialremoteassist.core.model.PartSide.BOTTOM -> targetOrientation == RobotOrientation.FLIPPED
+                    com.spatialremoteassist.core.model.PartSide.FRONT -> true
+                }
+                val local = if (visibleFace) part.local else part.local.copy(y = ArMath.BODY_TOP_M)
+                val w = ArMath.robotToWorld(anchorMatrix, local, targetOrientation)
+                val scale = 1f + 0.35f * pulse
+                // A flat ring in world space just above the part, growing and fading.
+                val model = ArMath.multiply(
+                    ArMath.translation(Vec3(w.x, w.y + 0.004f, w.z)),
+                    floatArrayOf(scale, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, scale, 0f, 0f, 0f, 0f, 1f),
+                )
+                val m = FloatArray(16).also { x -> Matrix.multiplyMM(x, 0, viewProjection, 0, model, 0) }
+                val c = if (part in faultParts) floatArrayOf(1f, 0.42f, 0.37f) else floatArrayOf(1f, 0.77f, 0.42f)
+                meshProgram.draw(ring, m, model, c, 0.9f - 0.4f * pulse, flat = true, view = view)
+            }
+        }
+        blend(false)
     }
 
     private fun mix(a: FloatArray, b: FloatArray, t: Float) = FloatArray(3) { a[it] + (b[it] - a[it]) * min(1f, t) }
