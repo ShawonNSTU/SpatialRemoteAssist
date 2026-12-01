@@ -227,7 +227,7 @@ class SmartThingsRobotGateway(
                 brushCurrentRatio = status.float(Capabilities.DIAGNOSTICS, "mainBrushCurrentRatio", 1f),
                 leftWheelCurrentRatio = status.float(Capabilities.DIAGNOSTICS, "leftWheelCurrentRatio", 1f),
                 rightWheelCurrentRatio = status.float(Capabilities.DIAGNOSTICS, "rightWheelCurrentRatio", 1f),
-                lidarClear = status.bool(Capabilities.DIAGNOSTICS, "lidarClear", true),
+                navCameraClear = status.bool(Capabilities.DIAGNOSTICS, "navCameraClear", true),
                 cliffSensorSignalPercent = status.int(Capabilities.DIAGNOSTICS, "cliffSensorSignal", 100),
                 wear = wear,
                 firmwareVersion = status.string(Capabilities.SOFTWARE_UPDATE, "currentVersion") ?: "",

@@ -16,7 +16,7 @@ enum class FaultCause(val title: String, val part: RobotPart, val procedureId: S
     CASTER_BLOCKED("Caster wheel blocked", RobotPart.CASTER_WHEEL, "clean-caster-wheel", 3),
     BRUSH_MOTOR_WEAR("Brush motor wear", RobotPart.MAIN_BRUSH, null, 0),
     WHEEL_HAIR("Hair wound around a drive wheel", RobotPart.LEFT_WHEEL, "clean-drive-wheels", 5),
-    LIDAR_OBSTRUCTED("LiDAR sensor obstructed", RobotPart.LIDAR, "clear-lidar", 2),
+    CAMERA_OBSTRUCTED("Navigation camera obstructed", RobotPart.NAV_CAMERA, "clear-camera", 2),
     FILTER_CLOGGED("Filter clogged", RobotPart.FILTER, "clean-filter", 4),
     CLIFF_SENSOR_DIRTY("Cliff sensors dirty", RobotPart.CLIFF_SENSORS, "wipe-cliff-sensors", 2),
     BATTERY_AGING("Battery ageing", RobotPart.BATTERY, null, 0),
@@ -67,7 +67,7 @@ class DiagnosisEngine {
                 FaultCause.CASTER_BLOCKED -> "Caster wheel is blocked"
                 FaultCause.BRUSH_MOTOR_WEAR -> "Brush motor is wearing out"
                 FaultCause.WHEEL_HAIR -> "A drive wheel is dragging"
-                FaultCause.LIDAR_OBSTRUCTED -> "LiDAR sensor is blocked"
+                FaultCause.CAMERA_OBSTRUCTED -> "Navigation camera is blocked"
                 FaultCause.FILTER_CLOGGED -> "Filter is clogged"
                 FaultCause.CLIFF_SENSOR_DIRTY -> "Cliff sensors need wiping"
                 FaultCause.BATTERY_AGING -> "Battery is ageing"
@@ -114,10 +114,10 @@ class DiagnosisEngine {
                 if (s.error == RobotError.WHEEL_STUCK) { score += 2.5f; evidence += "Error ${s.error.code}: ${s.error.title}" }
                 if (wheel > 1.3f) { score += 2f * (wheel - 1f); evidence.add(0, "Wheel motor current ${fmt(wheel)}× normal") }
             }
-            FaultCause.LIDAR_OBSTRUCTED -> {
+            FaultCause.CAMERA_OBSTRUCTED -> {
                 score = -3f
-                if (s.error == RobotError.LIDAR_BLOCKED) { score += 2.5f; evidence += "Error ${s.error.code}: ${s.error.title}" }
-                if (!s.lidarClear) { score += 3f; evidence.add(0, "LiDAR reports a blocked sector") }
+                if (s.error == RobotError.CAMERA_BLOCKED) { score += 2.5f; evidence += "Error ${s.error.code}: ${s.error.title}" }
+                if (!s.navCameraClear) { score += 3f; evidence.add(0, "Navigation camera view is blocked") }
             }
             FaultCause.FILTER_CLOGGED -> {
                 score = -3f
@@ -150,7 +150,7 @@ class DiagnosisEngine {
                 part in faulty -> PartStatus(part, PartStatus.Level.FAULT, "${cause!!.cause.title} (${cause.percent}%)")
                 part in suspect -> PartStatus(part, PartStatus.Level.WARN, "Check: ${cause!!.cause.title.lowercase()}")
                 wear != null && wear < 25 -> PartStatus(part, PartStatus.Level.WARN, "$wear% life")
-                part == RobotPart.LIDAR -> PartStatus(part, PartStatus.Level.OK, if (s.lidarClear) "clear" else "blocked")
+                part == RobotPart.NAV_CAMERA -> PartStatus(part, PartStatus.Level.OK, if (s.navCameraClear) "clear" else "blocked")
                 else -> PartStatus(part, PartStatus.Level.OK, "OK")
             }
         }

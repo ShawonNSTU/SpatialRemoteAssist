@@ -31,6 +31,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +71,8 @@ import com.spatialremoteassist.core.guide.Verification
 import com.spatialremoteassist.core.model.RobotError
 import com.spatialremoteassist.core.model.RobotPart
 import com.spatialremoteassist.core.session.Annotation
+import com.spatialremoteassist.core.session.OverlayLabel
+import com.spatialremoteassist.core.session.OverlayPacket
 import kotlin.math.roundToInt
 
 @Composable
@@ -130,7 +134,10 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                 renderer != null && ar is ArAvailability.Ready -> {
                     ArSurface(ar.session, renderer, Modifier.fillMaxSize())
                     val overlay by renderer.overlay.collectAsState()
-                    ArOverlay(overlay, parts, annotations, fix, isVirtual = vm.deviceMode == DeviceMode.VIRTUAL, onTap = renderer::onTap)
+                    var overlaySize by remember { mutableStateOf(IntSize.Zero) }
+                    val packet = overlayLabels(overlay, parts, annotations, fix, vm.deviceMode == DeviceMode.VIRTUAL, overlaySize.width, overlaySize.height)
+                    ArOverlay(packet, onTap = renderer::onTap, onSize = { overlaySize = it })
+                    LiveCallBridge(vm, renderer, packet)
                     if (overlay.tracking == TrackingUi.PLACED) {
                         IconButton(
                             onClick = renderer::reset,
@@ -140,8 +147,11 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                 }
             }
             session?.let { s ->
+                val expertIn = s.state.participants.any { it.role == com.spatialremoteassist.core.session.Role.EXPERT }
+                val where = listOfNotNull("Code ${s.code}", s.address).joinToString(" · ")
+                vm.call.collectAsState().value?.let { c -> MuteButton(c, Modifier.align(Alignment.BottomEnd).padding(8.dp)) }
                 Pill(
-                    "Session ${s.code} · ${s.state.participants.size} connected",
+                    if (expertIn) "$where · expert connected" else "$where · waiting for expert",
                     if (s.connection == com.spatialremoteassist.app.net.Connection.CONNECTED) Palette.Accent else Palette.Warn,
                     modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
                 )
@@ -174,58 +184,79 @@ private fun CenterNote(text: String, action: @Composable () -> Unit = {}) {
     }
 }
 
-@Composable
-private fun ArOverlay(
+/**
+ * The AR labels for the current frame, in 0..1 screen coordinates. The owner's overlay draws
+ * them and the same list goes to the expert alongside the video.
+ */
+fun overlayLabels(
     frame: OverlayFrame,
     parts: List<PartStatus>,
     annotations: List<Annotation>,
     fix: GuidedFixState?,
     isVirtual: Boolean,
-    onTap: (Float, Float) -> Unit,
-) {
+    width: Int,
+    height: Int,
+): OverlayPacket {
+    val status = when (frame.tracking) {
+        TrackingUi.INITIALIZING -> frame.hint ?: "Move your phone slowly to start tracking"
+        TrackingUi.FIND_FLOOR -> "Point at the floor and move slowly to find it"
+        TrackingUi.READY_TO_PLACE -> if (isVirtual) "Tap the floor where your robot is" else "Tap the centre of your robot, bumper facing you"
+        TrackingUi.LOST -> frame.hint ?: "Tracking lost. Move back to where you were."
+        TrackingUi.PLACED -> if (frame.flipping) "Turning the robot over…" else null
+    }
+    if (width <= 0 || height <= 0) return OverlayPacket(status)
+    val byPart = parts.associateBy { it.part }
+    val focus = fix?.step?.part
+    val labels = mutableListOf<OverlayLabel>()
+    frame.parts.forEach { (part, p) ->
+        if (!p.visible) return@forEach
+        val s = byPart[part] ?: return@forEach
+        val isFocus = part == focus
+        if (fix != null && !isFocus) return@forEach
+        val underneath = part in frame.hidden
+        // Show problems even when they are underneath; show healthy parts only on the visible face.
+        if (fix == null && s.level == PartStatus.Level.OK &&
+            (underneath || part !in setOf(RobotPart.NAV_CAMERA, RobotPart.DUSTBIN, RobotPart.MAIN_BRUSH, RobotPart.LEFT_WHEEL, RobotPart.RIGHT_WHEEL))
+        ) return@forEach
+        val color = if (isFocus) Palette.Fault else Palette.level(s.level)
+        val where = if (underneath) " (underneath)" else ""
+        val text = if (isFocus) cueText(fix!!.step.cue, part) + where else "${part.displayName}$where · ${s.label}"
+        labels += OverlayLabel(p.x / width, p.y / height, text, color.toArgb().toLong() and 0xFFFFFFFFL, isFocus || s.level == PartStatus.Level.FAULT)
+    }
+    annotations.forEach { a ->
+        val p = frame.marks[a.id] ?: return@forEach
+        if (!p.visible) return@forEach
+        labels += OverlayLabel(p.x / width, p.y / height, a.label, Palette.Warn.toArgb().toLong() and 0xFFFFFFFFL, true)
+    }
+    return OverlayPacket(status, labels)
+}
+
+@Composable
+private fun ArOverlay(packet: OverlayPacket, onTap: (Float, Float) -> Unit, onSize: (IntSize) -> Unit) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     Box(
-        Modifier.fillMaxSize().onSizeChanged { size = it }
+        Modifier.fillMaxSize().onSizeChanged { size = it; onSize(it) }
             .pointerInput(Unit) { detectTapGestures { o -> onTap(o.x, o.y) } },
     ) {
-        val instruction = when (frame.tracking) {
-            TrackingUi.INITIALIZING -> frame.hint ?: "Move your phone slowly to start tracking"
-            TrackingUi.FIND_FLOOR -> "Point at the floor and move slowly to find it"
-            TrackingUi.READY_TO_PLACE -> if (isVirtual) "Tap the floor where your robot is" else "Tap the centre of your robot, bumper facing you"
-            TrackingUi.LOST -> frame.hint ?: "Tracking lost. Move back to where you were."
-            TrackingUi.PLACED -> if (frame.flipping) "Turning the robot over…" else null
-        }
         Pill(
-            instruction ?: "Robot recognized · tracking",
-            if (instruction == null) Palette.Accent else Palette.Warn,
+            packet.status ?: "Robot recognized · tracking",
+            if (packet.status == null) Palette.Accent else Palette.Warn,
             modifier = Modifier.padding(12.dp),
         )
+        LabelLayer(packet.labels, size.width.toFloat(), size.height.toFloat(), 0f, 0f, size)
+    }
+}
 
-        val status = parts.associateBy { it.part }
-        val focus = fix?.step?.part
-        frame.parts.forEach { (part, p) ->
-            if (!p.visible) return@forEach
-            val s = status[part] ?: return@forEach
-            val isFocus = part == focus
-            if (fix != null && !isFocus) return@forEach
-            val underneath = part in frame.hidden
-            // Show problems even when they are underneath; show healthy parts only on the visible face.
-            if (fix == null && s.level == PartStatus.Level.OK && (underneath || part !in setOf(RobotPart.LIDAR, RobotPart.BUMPER, RobotPart.MAIN_BRUSH, RobotPart.LEFT_WHEEL, RobotPart.RIGHT_WHEEL))) return@forEach
-            val color = if (isFocus) Palette.Fault else Palette.level(s.level)
-            val where = if (underneath) " (underneath)" else ""
-            val label = if (isFocus) cueText(fix!!.step.cue, part) + where else "${part.displayName}$where · ${s.label}"
-            PartLabel(label, color, strong = isFocus || s.level == PartStatus.Level.FAULT, x = p.x, y = p.y, bounds = size)
-        }
-        annotations.forEach { a ->
-            val p = frame.marks[a.id] ?: return@forEach
-            if (!p.visible) return@forEach
-            PartLabel(a.label, Palette.Warn, strong = true, x = p.x, y = p.y, bounds = size)
-        }
+/** Draws overlay labels inside a rect (left, top, w, h) of a view of [bounds] size. Shared with the expert's video. */
+@Composable
+fun LabelLayer(labels: List<OverlayLabel>, w: Float, h: Float, left: Float, top: Float, bounds: IntSize) {
+    labels.forEach { l ->
+        PartLabel(l.text, Color(l.colorArgb), l.strong, x = left + l.x * w, y = top + l.y * h, bounds = bounds)
     }
 }
 
 @Composable
-private fun PartLabel(text: String, color: Color, strong: Boolean, x: Float, y: Float, bounds: IntSize) {
+fun PartLabel(text: String, color: Color, strong: Boolean, x: Float, y: Float, bounds: IntSize) {
     val density = LocalDensity.current
     val dotPx = with(density) { 14.dp.toPx() }
     Box(
@@ -260,6 +291,7 @@ private fun cueText(cue: ArCue, part: RobotPart) = when (cue) {
 private fun DiagnosisSheet(vm: AssistViewModel, d: Diagnosis?, sessionActive: Boolean) {
     val sound by vm.sound.collectAsState()
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) vm.runSoundCheck() }
+    val callMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val context = LocalContext.current
     if (d == null) {
         Text("Reading the robot…", color = Palette.Muted)
@@ -296,7 +328,10 @@ private fun DiagnosisSheet(vm: AssistViewModel, d: Diagnosis?, sessionActive: Bo
         if (vm.soundNeedsMic && !granted) micLauncher.launch(Manifest.permission.RECORD_AUDIO) else vm.runSoundCheck()
     }, Modifier.fillMaxWidth(), enabled = sound != SoundCheckUi.Recording)
     if (!sessionActive) {
-        TextButton(onClick = { vm.startOwnerSession(asTablet = false, code = null) }, modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = {
+            callMic.launch(Manifest.permission.RECORD_AUDIO)
+            vm.startOwnerSession(asTablet = false, code = null)
+        }, modifier = Modifier.fillMaxWidth()) {
             Text("Talk to a Samsung expert", color = Palette.Muted)
         }
     }
@@ -340,5 +375,30 @@ private fun FixSheet(vm: AssistViewModel, f: GuidedFixState) {
     }
     if (f.step.orientation == RobotOrientation.FLIPPED && f.step.cue != ArCue.FLIP_ROBOT) {
         Text("Tip: keep the robot on a towel so the top doesn't scratch.", color = Palette.Muted, fontSize = 12.sp)
+    }
+}
+
+/**
+ * Hooks the AR view to the live call: streams the rendered view, sends the labels about
+ * 15 times a second, and turns the expert's taps on the video into marks on the robot.
+ */
+@Composable
+private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: OverlayPacket) {
+    val call by vm.call.collectAsState()
+    val latest = androidx.compose.runtime.rememberUpdatedState(packet)
+    DisposableEffect(renderer, call) {
+        renderer.frameSink = call?.frameSink
+        renderer.onMark = { point, label -> vm.markOnRobot(point, label) }
+        onDispose { renderer.frameSink = null }
+    }
+    LaunchedEffect(call) {
+        val c = call ?: return@LaunchedEffect
+        while (true) {
+            c.sendOverlay(latest.value)
+            kotlinx.coroutines.delay(66)
+        }
+    }
+    LaunchedEffect(renderer) {
+        vm.markRequests.collect { m -> renderer.requestMark(m.u, m.v, m.label) }
     }
 }

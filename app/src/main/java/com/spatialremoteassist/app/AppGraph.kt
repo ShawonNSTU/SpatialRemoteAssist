@@ -4,8 +4,10 @@ import android.app.Application
 import com.spatialremoteassist.app.audio.MicAudioSource
 import com.spatialremoteassist.app.audio.RobotAudioSource
 import com.spatialremoteassist.app.audio.VirtualAudioSource
+import com.spatialremoteassist.app.net.LocalSessionServer
 import com.spatialremoteassist.app.net.OkHttpTransport
 import com.spatialremoteassist.app.net.RelayApi
+import com.spatialremoteassist.app.net.SessionDiscovery
 import com.spatialremoteassist.core.guide.PhysicalWorld
 import com.spatialremoteassist.core.guide.RealWorld
 import com.spatialremoteassist.core.model.RobotPart
@@ -18,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -25,37 +28,46 @@ enum class DeviceMode { VIRTUAL, SMARTTHINGS }
 
 /** Build-time configuration from gradle.properties (see README). */
 object AppConfig {
+    val isExpert: Boolean = BuildConfig.IS_EXPERT
     val deviceMode: DeviceMode =
         if (BuildConfig.DEVICE_MODE.equals("smartthings", ignoreCase = true) && BuildConfig.SMARTTHINGS_TOKEN.isNotBlank())
             DeviceMode.SMARTTHINGS else DeviceMode.VIRTUAL
-    val relayUrl: String = BuildConfig.RELAY_URL.trimEnd('/')
+    /** Empty: sessions run inside the owner app on the local Wi-Fi. */
+    val cloudRelayUrl: String = BuildConfig.RELAY_URL.trimEnd('/')
 }
+
+/** Where a session lives and how to reach it. */
+data class SessionEndpoint(val code: String, val baseWsUrl: String, val shareAddress: String?)
+
+class SessionNotFound(message: String) : Exception(message)
 
 /**
  * Everything the app shares. The rest of the app only sees [RobotGateway],
  * [PhysicalWorld] and [RobotAudioSource], so it runs the same code against the
  * virtual robot and the real one.
  */
-class AppGraph(app: Application) {
+class AppGraph(private val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
     val mode = AppConfig.deviceMode
 
-    /** Present only in virtual mode. */
+    /** Present only in the owner app in virtual mode. The expert app never talks to a robot. */
     val virtualRobot: VirtualRobotVacuum? =
-        if (mode == DeviceMode.VIRTUAL) VirtualRobotVacuum(VirtualFault.BRUSH_TANGLE, faultActiveAtStart = true) else null
+        if (!AppConfig.isExpert && mode == DeviceMode.VIRTUAL) VirtualRobotVacuum(VirtualFault.BRUSH_TANGLE, faultActiveAtStart = true) else null
 
-    val gateway: RobotGateway = when (val robot = virtualRobot) {
-        null -> SmartThingsRobotGateway(
-            OkHttpTransport(http, "https://api.smartthings.com", BuildConfig.SMARTTHINGS_TOKEN),
-            BuildConfig.SMARTTHINGS_DEVICE_ID,
-        )
-        else -> VirtualSmartThingsBackend(robot).let { SmartThingsRobotGateway(it, it.deviceId) }
+    val gateway: RobotGateway by lazy {
+        when (val robot = virtualRobot) {
+            null -> SmartThingsRobotGateway(
+                OkHttpTransport(http, "https://api.smartthings.com", BuildConfig.SMARTTHINGS_TOKEN),
+                BuildConfig.SMARTTHINGS_DEVICE_ID,
+            )
+            else -> VirtualSmartThingsBackend(robot, label = "POWERbot").let { SmartThingsRobotGateway(it, it.deviceId) }
+        }
     }
 
     val world: PhysicalWorld = when (val robot = virtualRobot) {
@@ -66,12 +78,52 @@ class AppGraph(app: Application) {
         }
     }
 
-    val audio: RobotAudioSource = when (val robot = virtualRobot) {
-        null -> MicAudioSource(app)
-        else -> VirtualAudioSource(robot)
+    val audio: RobotAudioSource by lazy {
+        when (val robot = virtualRobot) {
+            null -> MicAudioSource(app)
+            else -> VirtualAudioSource(robot)
+        }
     }
 
-    val relay = RelayApi(http, AppConfig.relayUrl)
+    val discovery = SessionDiscovery(app)
+    private var localServer: LocalSessionServer? = null
+
+    /** Starts a new session that others can join. */
+    suspend fun hostSession(): SessionEndpoint {
+        if (AppConfig.cloudRelayUrl.isNotBlank()) {
+            val api = RelayApi(http, AppConfig.cloudRelayUrl)
+            return SessionEndpoint(api.createRoom(), AppConfig.cloudRelayUrl, null)
+        }
+        val server = withContext(Dispatchers.IO) {
+            localServer ?: LocalSessionServer(LocalSessionServer.PORT).also { s ->
+                s.start()
+                check(s.awaitStarted()) { "Couldn't start the session on this device" }
+                localServer = s
+            }
+        }
+        val code = server.registry.create().code
+        discovery.advertise(code, LocalSessionServer.PORT)
+        return SessionEndpoint(code, "ws://127.0.0.1:${LocalSessionServer.PORT}", discovery.localAddress())
+    }
+
+    /**
+     * Finds a session by code: on the cloud relay if one is configured, otherwise on this
+     * Wi-Fi. [manualAddress] (an IP, optionally with :port) skips discovery.
+     */
+    suspend fun locateSession(code: String, manualAddress: String?): SessionEndpoint {
+        if (AppConfig.cloudRelayUrl.isNotBlank()) return SessionEndpoint(code, AppConfig.cloudRelayUrl, null)
+        val address = manualAddress?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { if (it.contains(':')) it else "$it:${LocalSessionServer.PORT}" }
+            ?: discovery.find(code)
+            ?: throw SessionNotFound("Couldn't find session $code on this Wi-Fi. Check both devices are on the same network, or enter the address shown on the owner's phone.")
+        return SessionEndpoint(code, "ws://$address", null)
+    }
+
+    fun stopHosting() {
+        discovery.stopAdvertising()
+    }
+
+    val relay = RelayApi(http)
 
     init {
         virtualRobot?.let { robot -> scope.launch { robot.run() } }

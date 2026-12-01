@@ -33,7 +33,7 @@ import java.util.UUID
 class VirtualSmartThingsBackend(
     private val robot: VirtualRobotVacuum,
     val deviceId: String = "5f1c2a9e-7d3b-4e61-9a0c-1b2d3e4f5a6b",
-    private val label: String = "Jet Bot",
+    private val label: String = "POWERbot",
     private val roomName: String = "Living room",
     private val latencyMs: LongRange = 80L..220L,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -62,7 +62,7 @@ class VirtualSmartThingsBackend(
 
     private fun deviceJson() = buildJsonObject {
         put("deviceId", deviceId)
-        put("name", "[robot vacuum] Jet Bot")
+        put("name", "[robot vacuum] POWERbot")
         put("label", label)
         put("manufacturerName", "Samsung Electronics")
         put("deviceTypeName", "Samsung OCF Robot Vacuum")
@@ -102,7 +102,7 @@ class VirtualSmartThingsBackend(
                         attr("mainBrushCurrentRatio", JsonPrimitive(round2(s.brushCurrent)))
                         attr("leftWheelCurrentRatio", JsonPrimitive(round2(s.leftWheelCurrent)))
                         attr("rightWheelCurrentRatio", JsonPrimitive(round2(s.rightWheelCurrent)))
-                        attr("lidarClear", JsonPrimitive(s.lidarClear))
+                        attr("navCameraClear", JsonPrimitive(s.navCameraClear))
                         attr("cliffSensorSignal", JsonPrimitive(s.cliffSignal))
                     }
                     putJsonObject(Capabilities.CONSUMABLES) {

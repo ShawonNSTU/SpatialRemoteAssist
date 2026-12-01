@@ -90,7 +90,7 @@ fun ReplayScreen(vm: AssistViewModel, onBack: () -> Unit) {
             }
             SectionCard("Part health") {
                 val s = snapshot
-                listOf(RobotPart.MAIN_BRUSH, RobotPart.FILTER, RobotPart.SIDE_BRUSH).forEach { part ->
+                listOf(RobotPart.MAIN_BRUSH, RobotPart.FILTER, RobotPart.CLIFF_SENSORS).forEach { part ->
                     val pct = s?.wearOf(part) ?: return@forEach
                     val color = when { pct < 15 -> Palette.Fault; pct < 30 -> Palette.Warn; else -> Palette.Accent }
                     MeterRow(part.displayName, if (pct < 15) "Replace · $pct%" else "$pct%", pct / 100f, color)

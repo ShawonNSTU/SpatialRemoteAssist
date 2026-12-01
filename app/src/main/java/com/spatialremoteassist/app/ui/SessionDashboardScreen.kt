@@ -61,6 +61,8 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
     val error by vm.error.collectAsState()
     val wide = LocalConfiguration.current.screenWidthDp >= 840
     var markLabel by remember { mutableStateOf("Check here") }
+    var showRobotView by remember { mutableStateOf(false) }
+    val call by vm.call.collectAsState()
 
     val s = session
     val state = s?.state
@@ -79,15 +81,24 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
                 )
             }
             error?.let { Text(it, color = Palette.FaultSoft, fontSize = 13.sp) }
+            val liveCall = call
             Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(Color(0xFF2B3138))) {
-                RobotSchematic(
+                if (liveCall != null && !showRobotView) {
+                    LiveVideoPanel(liveCall, onTap = { u, v -> vm.requestMark(u, v, markLabel) }, modifier = Modifier.fillMaxSize())
+                } else RobotSchematic(
                     orientation = orientation,
                     parts = diagnosis?.parts.orEmpty(),
                     annotations = state?.annotations.orEmpty(),
                     modifier = Modifier.fillMaxSize().padding(24.dp),
                     onTap = { point, part -> vm.annotate(point, part, markLabel) },
                 )
-                Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (liveCall != null) {
+                    TextButton(
+                        onClick = { showRobotView = !showRobotView },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    ) { Text(if (showRobotView) "Show live video" else "Show robot view") }
+                }
+                if (liveCall == null || showRobotView) Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Pill(
                         if (orientation == RobotOrientation.UPRIGHT) "Robot upright · top view" else "Robot turned over · underside view",
                         Palette.Accent,

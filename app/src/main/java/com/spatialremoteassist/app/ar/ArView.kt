@@ -58,7 +58,7 @@ fun rememberArSession(cameraGranted: Boolean): ArAvailability {
                             planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
                             updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                             focusMode = Config.FocusMode.AUTO
-                            lightEstimationMode = Config.LightEstimationMode.DISABLED
+                            lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
                         },
                     )
                     ArAvailability.Ready(session)
@@ -86,7 +86,7 @@ fun ArSurface(session: Session, renderer: ArRenderer, modifier: Modifier = Modif
     val view = remember {
         GLSurfaceView(context).apply {
             preserveEGLContextOnPause = true
-            setEGLContextClientVersion(2)
+            setEGLContextClientVersion(3) // ES 3 for the video frame blit
             setEGLConfigChooser(8, 8, 8, 8, 16, 0)
             setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY

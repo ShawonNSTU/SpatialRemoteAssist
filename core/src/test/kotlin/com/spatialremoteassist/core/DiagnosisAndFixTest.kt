@@ -56,7 +56,7 @@ class DiagnosisAndFixTest {
     fun `each virtual fault maps to the right cause`() = runTest {
         val expected = mapOf(
             VirtualFault.WHEEL_HAIR to FaultCause.WHEEL_HAIR,
-            VirtualFault.LIDAR_BLOCKED to FaultCause.LIDAR_OBSTRUCTED,
+            VirtualFault.CAMERA_BLOCKED to FaultCause.CAMERA_OBSTRUCTED,
             VirtualFault.FILTER_CLOGGED to FaultCause.FILTER_CLOGGED,
             VirtualFault.CLIFF_SENSOR_DIRTY to FaultCause.CLIFF_SENSOR_DIRTY,
         )

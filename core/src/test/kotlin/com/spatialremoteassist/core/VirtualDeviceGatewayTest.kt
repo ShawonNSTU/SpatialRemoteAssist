@@ -49,7 +49,7 @@ class VirtualDeviceGatewayTest {
     fun `gateway parses the jammed brush the virtual robot reports`() = runTest {
         val (_, _, gateway) = setup()
         val s = gateway.fetchSnapshot()
-        assertEquals("Jet Bot", s.label)
+        assertEquals("POWERbot", s.label)
         assertEquals("Living room", s.room)
         assertEquals(RobotError.BRUSH_JAMMED, s.error)
         assertEquals(OperatingState.ERROR, s.state)

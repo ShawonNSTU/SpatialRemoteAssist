@@ -99,16 +99,29 @@ internal class BackgroundRenderer {
     }
 }
 
-/** A flat-coloured triangle mesh in robot coordinates (metres). */
-internal class Mesh(val part: RobotPart?, val color: FloatArray, positions: FloatArray, normals: FloatArray) {
+/** Surface look of a mesh: how glossy it is and whether it has a brushed-metal grain. */
+internal data class Material(val specular: Float = 0.15f, val shininess: Float = 16f, val brushed: Boolean = false)
+
+/** A triangle mesh in robot coordinates (metres). */
+internal class Mesh(val part: RobotPart?, val color: FloatArray, positions: FloatArray, normals: FloatArray, val material: Material = Material()) {
     val vertexCount = positions.size / 3
     val positions: FloatBuffer = floatBuffer(positions)
     val normals: FloatBuffer = floatBuffer(normals)
 }
 
-/** Builds the virtual robot's geometry from simple solids. */
+/**
+ * Builds a Samsung POWERbot from simple solids, sized from photos of the real robot:
+ * a dark lower body, a wide brushed-silver rim, a glossy black top with a raised plate and
+ * three touch buttons, the cyclone dust bin standing at the back with its grey band, a
+ * front bumper, and the underside parts the repair steps point at.
+ */
 internal object RobotGeometry {
     private fun rgb(hex: Long) = floatArrayOf(((hex shr 16) and 0xFF) / 255f, ((hex shr 8) and 0xFF) / 255f, (hex and 0xFF) / 255f)
+
+    private val GLOSS = Material(specular = 0.9f, shininess = 80f)
+    private val SATIN = Material(specular = 0.35f, shininess = 24f)
+    private val METAL = Material(specular = 0.8f, shininess = 40f, brushed = true)
+    private val MATTE = Material(specular = 0.05f, shininess = 8f)
 
     private class Builder {
         val p = ArrayList<Float>()
@@ -119,13 +132,17 @@ internal object RobotGeometry {
         fun quad(a: FloatArray, b: FloatArray, c: FloatArray, d: FloatArray, normal: FloatArray) {
             tri(a, b, c, normal); tri(a, c, d, normal)
         }
-        fun build(part: RobotPart?, color: FloatArray) = Mesh(part, color, p.toFloatArray(), n.toFloatArray())
+        fun build(part: RobotPart?, color: FloatArray, material: Material = Material()) = Mesh(part, color, p.toFloatArray(), n.toFloatArray(), material)
     }
 
-    private fun cylinder(cx: Float, cz: Float, r: Float, y0: Float, y1: Float, top: Boolean, bottom: Boolean, seg: Int = 48): Builder {
+    /** Cylinder (or an arc of one, angles in radians from +X towards +Z) between heights y0 and y1. */
+    private fun cylinder(
+        cx: Float, cz: Float, r: Float, y0: Float, y1: Float,
+        top: Boolean, bottom: Boolean, seg: Int = 64, from: Double = 0.0, to: Double = 2 * PI,
+    ): Builder {
         val b = Builder()
         for (i in 0 until seg) {
-            val a0 = 2 * PI * i / seg; val a1 = 2 * PI * (i + 1) / seg
+            val a0 = from + (to - from) * i / seg; val a1 = from + (to - from) * (i + 1) / seg
             val x0 = cx + r * cos(a0).toFloat(); val z0 = cz + r * sin(a0).toFloat()
             val x1 = cx + r * cos(a1).toFloat(); val z1 = cz + r * sin(a1).toFloat()
             val mid = (a0 + a1) / 2
@@ -133,6 +150,33 @@ internal object RobotGeometry {
             b.quad(floatArrayOf(x0, y0, z0), floatArrayOf(x0, y1, z0), floatArrayOf(x1, y1, z1), floatArrayOf(x1, y0, z1), normal)
             if (top) b.tri(floatArrayOf(cx, y1, cz), floatArrayOf(x1, y1, z1), floatArrayOf(x0, y1, z0), floatArrayOf(0f, 1f, 0f))
             if (bottom) b.tri(floatArrayOf(cx, y0, cz), floatArrayOf(x0, y0, z0), floatArrayOf(x1, y0, z1), floatArrayOf(0f, -1f, 0f))
+        }
+        return b
+    }
+
+    /** Flat ring facing up at height y. */
+    private fun annulus(inner: Float, outer: Float, y: Float, cx: Float = 0f, cz: Float = 0f, seg: Int = 64): Builder {
+        val b = Builder()
+        val up = floatArrayOf(0f, 1f, 0f)
+        for (i in 0 until seg) {
+            val a0 = 2 * PI * i / seg; val a1 = 2 * PI * (i + 1) / seg
+            fun pt(r: Float, a: Double) = floatArrayOf(cx + r * cos(a).toFloat(), y, cz + r * sin(a).toFloat())
+            b.quad(pt(inner, a0), pt(inner, a1), pt(outer, a1), pt(outer, a0), up)
+        }
+        return b
+    }
+
+    /** Sloped ring (a cone band) from (r0, y0) to (r1, y1), used for the rim's rounded shoulder. */
+    private fun coneBand(r0: Float, y0: Float, r1: Float, y1: Float, seg: Int = 64): Builder {
+        val b = Builder()
+        val slope = (r0 - r1) / (y1 - y0)
+        for (i in 0 until seg) {
+            val a0 = 2 * PI * i / seg; val a1 = 2 * PI * (i + 1) / seg
+            val mid = (a0 + a1) / 2
+            val len = kotlin.math.sqrt(1f + slope * slope)
+            val normal = floatArrayOf(cos(mid).toFloat() / len, slope / len, sin(mid).toFloat() / len)
+            fun pt(r: Float, y: Float, a: Double) = floatArrayOf(r * cos(a).toFloat(), y, r * sin(a).toFloat())
+            b.quad(pt(r0, y0, a0), pt(r1, y1, a0), pt(r1, y1, a1), pt(r0, y0, a1), normal)
         }
         return b
     }
@@ -149,40 +193,58 @@ internal object RobotGeometry {
         return b
     }
 
-    /** Ring lying on the floor, used to show where a real robot was anchored. */
-    fun floorRing(inner: Float, outer: Float, color: FloatArray, seg: Int = 64): Mesh {
-        val b = Builder()
-        val up = floatArrayOf(0f, 1f, 0f)
-        for (i in 0 until seg) {
-            val a0 = 2 * PI * i / seg; val a1 = 2 * PI * (i + 1) / seg
-            fun pt(r: Float, a: Double) = floatArrayOf(r * cos(a).toFloat(), 0.002f, r * sin(a).toFloat())
-            b.quad(pt(inner, a0), pt(inner, a1), pt(outer, a1), pt(outer, a0), up)
-        }
-        return b.build(null, color)
-    }
+    /** Soft contact shadow on the floor under the robot. */
+    fun shadow(): Mesh = annulus(0f, 0.26f, 0.001f, seg = 48).build(null, floatArrayOf(0f, 0f, 0f))
 
-    fun virtualRobot(): List<Mesh> = listOf(
-        cylinder(0f, 0f, 0.17f, 0.012f, 0.092f, top = true, bottom = false).build(null, rgb(0xE9ECEF)),
-        cylinder(0f, 0f, 0.17f, 0.010f, 0.012f, top = false, bottom = true).build(null, rgb(0x23282D)),
-        cylinder(0f, 0.04f, 0.045f, 0.092f, 0.115f, top = true, bottom = false).build(RobotPart.LIDAR, rgb(0x2A3036)),
-        box(-0.07f, 0.07f, 0.092f, 0.094f, -0.13f, -0.04f).build(RobotPart.DUSTBIN, rgb(0xCED4DA)),
-        box(-0.09f, 0.09f, 0.002f, 0.010f, -0.045f, 0.005f).build(RobotPart.MAIN_BRUSH, rgb(0x8A8F94)),
-        box(-0.145f, -0.115f, 0.0f, 0.04f, -0.035f, 0.035f).build(RobotPart.LEFT_WHEEL, rgb(0x111417)),
-        box(0.115f, 0.145f, 0.0f, 0.04f, -0.035f, 0.035f).build(RobotPart.RIGHT_WHEEL, rgb(0x111417)),
-        cylinder(0f, 0.12f, 0.015f, 0.0f, 0.010f, top = false, bottom = true, seg = 20).build(RobotPart.CASTER_WHEEL, rgb(0x111417)),
-        cylinder(0.12f, 0.10f, 0.04f, 0.004f, 0.008f, top = false, bottom = true, seg = 24).build(RobotPart.SIDE_BRUSH, rgb(0x5A6066)),
-        box(-0.03f, 0.03f, 0.002f, 0.010f, 0.145f, 0.16f).build(RobotPart.CLIFF_SENSORS, rgb(0x3A4651)),
-    )
+    /** Ring lying on the floor, used to show where a real robot was anchored. */
+    fun floorRing(inner: Float, outer: Float, color: FloatArray, seg: Int = 64): Mesh =
+        annulus(inner, outer, 0.002f, seg = seg).build(null, color)
+
+    fun powerbot(): List<Mesh> {
+        val frontArc = PI / 2 // +Z
+        return listOf(
+            // Lower body and skirt.
+            cylinder(0f, 0f, 0.168f, 0.012f, 0.045f, top = false, bottom = true).build(null, rgb(0x1B1E21), SATIN),
+            // Brushed silver rim: vertical band plus rounded shoulder up to the top.
+            cylinder(0f, 0f, 0.18f, 0.045f, 0.075f, top = false, bottom = false).build(null, rgb(0xB4B9BE), METAL),
+            coneBand(0.18f, 0.075f, 0.165f, 0.088f).build(null, rgb(0xC2C7CC), METAL),
+            annulus(0.12f, 0.165f, 0.088f).build(null, rgb(0xB9BEC3), METAL),
+            // Glossy black top.
+            cylinder(0f, 0f, 0.12f, 0.086f, 0.091f, top = true, bottom = false).build(null, rgb(0x0F1113), GLOSS),
+            // Raised plate in the middle.
+            box(-0.085f, 0.085f, 0.091f, 0.101f, -0.07f, 0.04f).build(null, rgb(0x17191C), SATIN),
+            // Front bumper, rubber.
+            cylinder(0f, 0f, 0.184f, 0.018f, 0.07f, top = false, bottom = false, seg = 32, from = frontArc - 1.1, to = frontArc + 1.1)
+                .build(RobotPart.BUMPER, rgb(0x0E0F11), MATTE),
+            // Touch buttons.
+            annulus(0.008f, 0.0115f, 0.0915f, -0.04f, 0.085f, 24).build(null, rgb(0xE6E9EC), MATTE),
+            annulus(0.008f, 0.0115f, 0.0915f, 0f, 0.085f, 24).build(null, rgb(0xE6E9EC), MATTE),
+            annulus(0.008f, 0.0115f, 0.0915f, 0.04f, 0.085f, 24).build(null, rgb(0xE6E9EC), MATTE),
+            // Cyclone dust bin with grey band, standing at the back.
+            box(-0.082f, 0.082f, 0.088f, 0.118f, -0.172f, -0.066f).build(null, rgb(0x8D9399), SATIN),
+            box(-0.078f, 0.078f, 0.118f, 0.165f, -0.168f, -0.07f).build(RobotPart.DUSTBIN, rgb(0x0B0C0E), GLOSS),
+            box(-0.012f, 0.012f, 0.150f, 0.166f, -0.078f, -0.070f).build(RobotPart.NAV_CAMERA, rgb(0x2A3A48), GLOSS),
+            box(0.02f, 0.07f, 0.1655f, 0.167f, -0.16f, -0.12f).build(RobotPart.FILTER, rgb(0x1A1C1F), SATIN),
+            // Underside: front brush, large drive wheels, rear caster, cliff sensors.
+            box(-0.12f, 0.12f, 0.003f, 0.012f, 0.06f, 0.11f).build(RobotPart.MAIN_BRUSH, rgb(0x8A8F94), SATIN),
+            cylinder(-0.135f, 0f, 0.035f, 0f, 0.012f, top = false, bottom = true, seg = 24).build(RobotPart.LEFT_WHEEL, rgb(0x111417), MATTE),
+            cylinder(0.135f, 0f, 0.035f, 0f, 0.012f, top = false, bottom = true, seg = 24).build(RobotPart.RIGHT_WHEEL, rgb(0x111417), MATTE),
+            cylinder(0f, -0.13f, 0.016f, 0f, 0.012f, top = false, bottom = true, seg = 20).build(RobotPart.CASTER_WHEEL, rgb(0x111417), MATTE),
+            box(-0.03f, 0.03f, 0.004f, 0.012f, 0.15f, 0.166f).build(RobotPart.CLIFF_SENSORS, rgb(0x3A4651), GLOSS),
+        )
+    }
 }
 
-/** Simple lit, flat-coloured mesh shader. */
+/**
+ * Lit mesh shader: ambient + diffuse + Blinn-Phong highlight, scaled by ARCore's estimate of
+ * the room's brightness so the model sits in the scene. Brushed metal gets a fine radial grain.
+ * Mode 1 draws the soft floor shadow instead.
+ */
 internal class MeshProgram {
     private var program = 0
     private var aPos = 0
     private var aNormal = 0
-    private var uMvp = 0
-    private var uModel = 0
-    private var uColor = 0
+    private val u = HashMap<String, Int>()
 
     fun create() {
         program = compileProgram(
@@ -192,33 +254,75 @@ internal class MeshProgram {
             attribute vec4 a_Position;
             attribute vec3 a_Normal;
             varying vec3 v_Normal;
+            varying vec3 v_World;
+            varying vec3 v_Local;
             void main() {
                 v_Normal = normalize((u_Model * vec4(a_Normal, 0.0)).xyz);
+                v_World = (u_Model * a_Position).xyz;
+                v_Local = a_Position.xyz;
                 gl_Position = u_Mvp * a_Position;
             }
             """.trimIndent(),
             """
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
             precision mediump float;
+            #endif
             uniform vec4 u_Color;
+            uniform vec3 u_Eye;
+            uniform float u_Light;
+            uniform float u_Specular;
+            uniform float u_Shininess;
+            uniform float u_Brushed;
+            uniform float u_Mode;
             varying vec3 v_Normal;
+            varying vec3 v_World;
+            varying vec3 v_Local;
             void main() {
-                float light = 0.45 + 0.55 * max(dot(normalize(v_Normal), normalize(vec3(0.3, 1.0, 0.4))), 0.0);
-                gl_FragColor = vec4(u_Color.rgb * light, u_Color.a);
+                if (u_Mode > 0.5) {
+                    float d = length(v_Local.xz) / 0.26;
+                    float a = 0.55 * (1.0 - smoothstep(0.55, 1.0, d));
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, a * u_Color.a);
+                    return;
+                }
+                vec3 n = normalize(v_Normal);
+                vec3 l = normalize(vec3(0.35, 1.0, 0.45));
+                vec3 v = normalize(u_Eye - v_World);
+                vec3 h = normalize(l + v);
+                vec3 base = u_Color.rgb;
+                if (u_Brushed > 0.5) {
+                    float ang = atan(v_Local.z, v_Local.x);
+                    float grain = fract(sin(floor(ang * 900.0) * 12.9898) * 43758.5453);
+                    base *= 0.92 + 0.12 * grain;
+                }
+                float diff = max(dot(n, l), 0.0);
+                float spec = pow(max(dot(n, h), 0.0), u_Shininess) * u_Specular;
+                vec3 color = base * (0.38 + 0.62 * diff) * u_Light + vec3(spec) * u_Light;
+                gl_FragColor = vec4(color, u_Color.a);
             }
             """.trimIndent(),
         )
         aPos = GLES20.glGetAttribLocation(program, "a_Position")
         aNormal = GLES20.glGetAttribLocation(program, "a_Normal")
-        uMvp = GLES20.glGetUniformLocation(program, "u_Mvp")
-        uModel = GLES20.glGetUniformLocation(program, "u_Model")
-        uColor = GLES20.glGetUniformLocation(program, "u_Color")
+        listOf("u_Mvp", "u_Model", "u_Color", "u_Eye", "u_Light", "u_Specular", "u_Shininess", "u_Brushed", "u_Mode")
+            .forEach { u[it] = GLES20.glGetUniformLocation(program, it) }
     }
 
-    fun draw(mesh: Mesh, mvp: FloatArray, model: FloatArray, color: FloatArray, alpha: Float) {
+    fun draw(
+        mesh: Mesh, mvp: FloatArray, model: FloatArray, color: FloatArray, alpha: Float,
+        eye: FloatArray = floatArrayOf(0f, 0f, 0f), light: Float = 1f, shadow: Boolean = false,
+    ) {
         GLES20.glUseProgram(program)
-        GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-        GLES20.glUniformMatrix4fv(uModel, 1, false, model, 0)
-        GLES20.glUniform4f(uColor, color[0], color[1], color[2], alpha)
+        GLES20.glUniformMatrix4fv(u.getValue("u_Mvp"), 1, false, mvp, 0)
+        GLES20.glUniformMatrix4fv(u.getValue("u_Model"), 1, false, model, 0)
+        GLES20.glUniform4f(u.getValue("u_Color"), color[0], color[1], color[2], alpha)
+        GLES20.glUniform3f(u.getValue("u_Eye"), eye[0], eye[1], eye[2])
+        GLES20.glUniform1f(u.getValue("u_Light"), light)
+        GLES20.glUniform1f(u.getValue("u_Specular"), mesh.material.specular)
+        GLES20.glUniform1f(u.getValue("u_Shininess"), mesh.material.shininess)
+        GLES20.glUniform1f(u.getValue("u_Brushed"), if (mesh.material.brushed) 1f else 0f)
+        GLES20.glUniform1f(u.getValue("u_Mode"), if (shadow) 1f else 0f)
         GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, mesh.positions)
         GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, 0, mesh.normals)
         GLES20.glEnableVertexAttribArray(aPos)

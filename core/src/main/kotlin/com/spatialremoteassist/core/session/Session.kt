@@ -82,7 +82,26 @@ sealed interface SessionMessage {
 
     @Serializable @SerialName("chat")
     data class Chat(val text: String) : SessionMessage
+
+    /**
+     * Expert tapped the live video at (u, v), 0..1 from the top-left. The owner's phone
+     * turns that into a spot on the robot and shares it as an [Annotate].
+     */
+    @Serializable @SerialName("markRequest")
+    data class MarkRequest(val u: Float, val v: Float, val label: String) : SessionMessage
+
+    /** WebRTC call setup, delivered only to [to]. */
+    @Serializable @SerialName("rtc")
+    data class RtcSignal(
+        val to: String,
+        val kind: RtcKind,
+        val sdp: String,
+        val sdpMid: String? = null,
+        val sdpMLineIndex: Int = 0,
+    ) : SessionMessage
 }
+
+enum class RtcKind { OFFER, ANSWER, ICE, HANGUP }
 
 @Serializable
 data class Envelope(val from: String, val sentAtMs: Long, val message: SessionMessage)
@@ -119,6 +138,7 @@ data class SessionState(
         is SessionMessage.ExpertRequest -> this
         is SessionMessage.ActionResult -> copy(lastResult = m)
         is SessionMessage.Chat -> copy(chat = (chat + ChatLine(e.from, m.text, e.sentAtMs)).takeLast(50))
+        is SessionMessage.MarkRequest, is SessionMessage.RtcSignal -> this
     }
 
     fun participant(id: String) = participants.firstOrNull { it.id == id }
@@ -128,4 +148,18 @@ object SessionCodec {
     val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; classDiscriminator = "type" }
     fun encode(e: Envelope): String = json.encodeToString(Envelope.serializer(), e)
     fun decode(text: String): Envelope = json.decodeFromString(Envelope.serializer(), text)
+}
+
+/** One AR label as the owner's phone shows it, in 0..1 screen coordinates, mirrored on the expert's video. */
+@Serializable
+data class OverlayLabel(val x: Float, val y: Float, val text: String, val colorArgb: Long, val strong: Boolean)
+
+/** What the owner's AR view shows on top of the camera, sent to the expert alongside the video. */
+@Serializable
+data class OverlayPacket(val status: String? = null, val labels: List<OverlayLabel> = emptyList()) {
+    fun encode(): String = SessionCodec.json.encodeToString(serializer(), this)
+
+    companion object {
+        fun decode(text: String): OverlayPacket? = runCatching { SessionCodec.json.decodeFromString(serializer(), text) }.getOrNull()
+    }
 }

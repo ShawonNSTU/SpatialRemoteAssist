@@ -24,20 +24,20 @@ enum class PartSide { TOP, BOTTOM, FRONT }
  *
  * Robot frame: origin at the centre of the robot's footprint on the floor,
  * +Y up, +Z towards the front bumper, +X to the robot's right. Units are metres.
- * The body is modelled as a 0.34 m wide, 0.10 m tall disc (Jet Bot class robot).
+ * Dimensions follow a Samsung POWERbot: a 0.36 m wide round body about 0.09 m tall,
+ * with the cyclone dust bin standing up at the back to 0.165 m.
  */
 enum class RobotPart(val displayName: String, val local: Vec3, val side: PartSide) {
-    LIDAR("LiDAR sensor", Vec3(0f, 0.115f, 0.04f), PartSide.TOP),
-    DUSTBIN("Dust bin", Vec3(0f, 0.10f, -0.07f), PartSide.TOP),
-    FILTER("Filter", Vec3(0.05f, 0.10f, -0.09f), PartSide.TOP),
-    BUMPER("Front bumper", Vec3(0f, 0.05f, 0.17f), PartSide.FRONT),
-    MAIN_BRUSH("Main brush", Vec3(0f, 0f, -0.02f), PartSide.BOTTOM),
-    SIDE_BRUSH("Side brush", Vec3(0.12f, 0f, 0.10f), PartSide.BOTTOM),
-    LEFT_WHEEL("Left wheel", Vec3(-0.13f, 0f, 0f), PartSide.BOTTOM),
-    RIGHT_WHEEL("Right wheel", Vec3(0.13f, 0f, 0f), PartSide.BOTTOM),
-    CASTER_WHEEL("Caster wheel", Vec3(0f, 0f, 0.12f), PartSide.BOTTOM),
-    CLIFF_SENSORS("Cliff sensors", Vec3(0f, 0f, 0.15f), PartSide.BOTTOM),
-    BATTERY("Battery", Vec3(0f, 0.03f, -0.10f), PartSide.BOTTOM);
+    NAV_CAMERA("Navigation camera", Vec3(0f, 0.165f, -0.075f), PartSide.TOP),
+    DUSTBIN("Dust bin", Vec3(0f, 0.165f, -0.12f), PartSide.TOP),
+    FILTER("Filter", Vec3(0.045f, 0.165f, -0.14f), PartSide.TOP),
+    BUMPER("Front bumper", Vec3(0f, 0.05f, 0.185f), PartSide.FRONT),
+    MAIN_BRUSH("Main brush", Vec3(0f, 0f, 0.085f), PartSide.BOTTOM),
+    LEFT_WHEEL("Left wheel", Vec3(-0.135f, 0f, 0f), PartSide.BOTTOM),
+    RIGHT_WHEEL("Right wheel", Vec3(0.135f, 0f, 0f), PartSide.BOTTOM),
+    CASTER_WHEEL("Caster wheel", Vec3(0f, 0f, -0.13f), PartSide.BOTTOM),
+    CLIFF_SENSORS("Cliff sensors", Vec3(0f, 0f, 0.16f), PartSide.BOTTOM),
+    BATTERY("Battery", Vec3(0f, 0.03f, -0.06f), PartSide.BOTTOM);
 }
 
 enum class OperatingState { IDLE, CLEANING, RETURNING, CHARGING, PAUSED, ERROR, SELF_TEST, UPDATING }
@@ -47,7 +47,7 @@ enum class RobotError(val code: String, val title: String, val part: RobotPart?)
     NONE("", "No error", null),
     BRUSH_JAMMED("C12", "Main brush is jammed", RobotPart.MAIN_BRUSH),
     WHEEL_STUCK("C21", "Wheel is stuck", RobotPart.LEFT_WHEEL),
-    LIDAR_BLOCKED("C31", "LiDAR sensor is blocked", RobotPart.LIDAR),
+    CAMERA_BLOCKED("C31", "Navigation camera is blocked", RobotPart.NAV_CAMERA),
     SUCTION_LOW("C41", "Suction is low", RobotPart.FILTER),
     CLIFF_SENSOR_DIRTY("C51", "Cliff sensors are dirty", RobotPart.CLIFF_SENSORS),
     ROBOT_STUCK("C61", "Robot is stuck", null);
@@ -90,7 +90,7 @@ data class RobotSnapshot(
     val brushCurrentRatio: Float,
     val leftWheelCurrentRatio: Float,
     val rightWheelCurrentRatio: Float,
-    val lidarClear: Boolean,
+    val navCameraClear: Boolean,
     val cliffSensorSignalPercent: Int,
     val wear: List<PartWear>,
     val firmwareVersion: String,

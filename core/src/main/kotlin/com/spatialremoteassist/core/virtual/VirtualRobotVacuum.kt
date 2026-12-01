@@ -20,7 +20,7 @@ enum class VirtualFault(val error: RobotError, val part: RobotPart?) {
     NONE(RobotError.NONE, null),
     BRUSH_TANGLE(RobotError.BRUSH_JAMMED, RobotPart.MAIN_BRUSH),
     WHEEL_HAIR(RobotError.WHEEL_STUCK, RobotPart.LEFT_WHEEL),
-    LIDAR_BLOCKED(RobotError.LIDAR_BLOCKED, RobotPart.LIDAR),
+    CAMERA_BLOCKED(RobotError.CAMERA_BLOCKED, RobotPart.NAV_CAMERA),
     FILTER_CLOGGED(RobotError.SUCTION_LOW, RobotPart.FILTER),
     CLIFF_SENSOR_DIRTY(RobotError.CLIFF_SENSOR_DIRTY, RobotPart.CLIFF_SENSORS),
 }
@@ -35,7 +35,7 @@ data class VirtualRobotState(
     val brushCurrent: Float,
     val leftWheelCurrent: Float,
     val rightWheelCurrent: Float,
-    val lidarClear: Boolean,
+    val navCameraClear: Boolean,
     val cliffSignal: Int,
     val wear: Map<RobotPart, Float>,
     val firmwareVersion: String,
@@ -78,7 +78,6 @@ class VirtualRobotVacuum(
     private var batteryHealth = 94
     private val wear = mutableMapOf(
         RobotPart.MAIN_BRUSH to 9f,
-        RobotPart.SIDE_BRUSH to 64f,
         RobotPart.FILTER to 18f,
         RobotPart.CLIFF_SENSORS to 80f,
     )
@@ -119,7 +118,7 @@ class VirtualRobotVacuum(
             brushCurrent = brush,
             leftWheelCurrent = leftWheel + noise(),
             rightWheelCurrent = 1f + noise(),
-            lidarClear = !(fault == VirtualFault.LIDAR_BLOCKED && faultPresent && faultProgress > 0.5f),
+            navCameraClear = !(fault == VirtualFault.CAMERA_BLOCKED && faultPresent && faultProgress > 0.5f),
             cliffSignal = cliff,
             wear = wear.toMap(),
             firmwareVersion = firmwareVersion,
@@ -261,7 +260,7 @@ class VirtualRobotVacuum(
             when (fault) {
                 VirtualFault.BRUSH_TANGLE -> "Brush motor current 2.4x normal at 600 rpm"
                 VirtualFault.WHEEL_HAIR -> "Left wheel drags: current 2.8x normal"
-                VirtualFault.LIDAR_BLOCKED -> "LiDAR returns blocked in a 40 degree sector"
+                VirtualFault.CAMERA_BLOCKED -> "Camera image blocked or blurred"
                 VirtualFault.FILTER_CLOGGED -> "Airflow 55% of rated"
                 VirtualFault.CLIFF_SENSOR_DIRTY -> "Cliff sensor signal 35%"
                 VirtualFault.NONE -> ""

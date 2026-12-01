@@ -56,7 +56,7 @@ class SchematicMapping(val centre: Offset, val scale: Float, val orientation: Ro
         ?.takeIf { hypot(it.local.x - p.x, it.local.z - p.z) < 0.04f }
 
     companion object {
-        const val RADIUS_M = 0.17f
+        const val RADIUS_M = 0.18f
         fun fit(size: Size, orientation: RobotOrientation) =
             SchematicMapping(Offset(size.width / 2, size.height / 2), min(size.width, size.height) / 2 * 0.82f / RADIUS_M, orientation)
     }
@@ -118,7 +118,19 @@ fun RobotSchematic(
 private fun DrawScope.drawBody(m: SchematicMapping) {
     val r = SchematicMapping.RADIUS_M * m.scale
     val upright = m.orientation == RobotOrientation.UPRIGHT
-    drawCircle(if (upright) Color(0xFFE9ECEF) else Color(0xFF23282D), radius = r, center = m.centre)
+    if (upright) {
+        // POWERbot from above: brushed silver rim, glossy black top, raised plate and dust bin.
+        drawCircle(Color(0xFFAEB3B8), radius = r, center = m.centre)
+        drawCircle(Color(0xFF15171A), radius = r * 0.66f, center = m.centre)
+        val plateTl = m.toScreen(com.spatialremoteassist.core.model.Vec3(0.085f, 0f, -0.07f))
+        val plateBr = m.toScreen(com.spatialremoteassist.core.model.Vec3(-0.085f, 0f, 0.04f))
+        drawRoundRect(Color(0xFF22262A), plateTl, Size(plateBr.x - plateTl.x, plateBr.y - plateTl.y), CornerRadius(12f))
+        listOf(-0.04f, 0f, 0.04f).forEach { x ->
+            drawCircle(Color(0xFFDDE1E5), radius = 0.011f * m.scale, center = m.toScreen(com.spatialremoteassist.core.model.Vec3(x, 0f, 0.085f)), style = Stroke(2f))
+        }
+    } else {
+        drawCircle(Color(0xFF23282D), radius = r, center = m.centre)
+    }
     drawCircle(Palette.Accent, radius = r + 10f, center = m.centre, style = Stroke(width = 3f))
 }
 
@@ -127,12 +139,11 @@ private fun DrawScope.drawPart(part: RobotPart, m: SchematicMapping) {
     val s = m.scale
     val dark = Color(0xFF111417)
     when (part) {
-        RobotPart.LIDAR -> drawCircle(Color(0xFF2A3036), radius = 0.045f * s, center = c)
-        RobotPart.DUSTBIN -> drawRoundRect(Color(0xFFCED4DA), Offset(c.x - 0.07f * s, c.y - 0.045f * s), Size(0.14f * s, 0.09f * s), CornerRadius(10f))
-        RobotPart.MAIN_BRUSH -> drawRoundRect(Color(0xFF8A8F94), Offset(c.x - 0.09f * s, c.y - 0.025f * s), Size(0.18f * s, 0.05f * s), CornerRadius(8f))
-        RobotPart.LEFT_WHEEL, RobotPart.RIGHT_WHEEL -> drawRoundRect(dark, Offset(c.x - 0.015f * s, c.y - 0.035f * s), Size(0.03f * s, 0.07f * s), CornerRadius(6f))
-        RobotPart.CASTER_WHEEL -> drawCircle(dark, radius = 0.015f * s, center = c)
-        RobotPart.SIDE_BRUSH -> drawCircle(Color(0xFF5A6066), radius = 0.04f * s, center = c)
+        RobotPart.DUSTBIN -> drawRoundRect(Color(0xFF0C0D0F), Offset(c.x - 0.075f * s, c.y - 0.045f * s), Size(0.15f * s, 0.09f * s), CornerRadius(10f))
+        RobotPart.NAV_CAMERA -> drawCircle(Color(0xFF3A4651), radius = 0.012f * s, center = c)
+        RobotPart.MAIN_BRUSH -> drawRoundRect(Color(0xFF8A8F94), Offset(c.x - 0.12f * s, c.y - 0.025f * s), Size(0.24f * s, 0.05f * s), CornerRadius(8f))
+        RobotPart.LEFT_WHEEL, RobotPart.RIGHT_WHEEL -> drawRoundRect(dark, Offset(c.x - 0.016f * s, c.y - 0.045f * s), Size(0.032f * s, 0.09f * s), CornerRadius(6f))
+        RobotPart.CASTER_WHEEL -> drawCircle(dark, radius = 0.016f * s, center = c)
         RobotPart.CLIFF_SENSORS -> drawRoundRect(Color(0xFF3A4651), Offset(c.x - 0.03f * s, c.y - 0.008f * s), Size(0.06f * s, 0.016f * s), CornerRadius(4f))
         else -> Unit
     }

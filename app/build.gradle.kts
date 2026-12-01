@@ -18,10 +18,29 @@ android {
         versionCode = 1
         versionName = "0.1.0-poc"
 
+        // ARCore phones and tablets are 64-bit ARM; this keeps the WebRTC libraries (and the APK) small.
+        ndk { abiFilters += listOf("arm64-v8a") }
+
         buildConfigField("String", "DEVICE_MODE", "\"${prop("sra.deviceMode", "virtual")}\"")
         buildConfigField("String", "SMARTTHINGS_TOKEN", "\"${prop("sra.smartthingsToken")}\"")
         buildConfigField("String", "SMARTTHINGS_DEVICE_ID", "\"${prop("sra.deviceId")}\"")
-        buildConfigField("String", "RELAY_URL", "\"${prop("sra.relayUrl", "ws://10.0.2.2:8080")}\"")
+        buildConfigField("String", "RELAY_URL", "\"${prop("sra.relayUrl")}\"")
+    }
+
+    // Two apps from one code base: the owner's app and the Samsung expert's app.
+    flavorDimensions += "role"
+    productFlavors {
+        create("owner") {
+            dimension = "role"
+            resValue("string", "app_name", "AR Care")
+            buildConfigField("boolean", "IS_EXPERT", "false")
+        }
+        create("expert") {
+            dimension = "role"
+            applicationIdSuffix = ".expert"
+            resValue("string", "app_name", "AR Care Expert")
+            buildConfigField("boolean", "IS_EXPERT", "true")
+        }
     }
 
     buildTypes {
@@ -62,6 +81,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
     implementation(libs.okhttp)
+    implementation(libs.java.websocket)
+    implementation(libs.webrtc)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(kotlin("test"))

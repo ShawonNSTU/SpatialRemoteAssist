@@ -1,9 +1,23 @@
 package com.spatialremoteassist.app.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import com.spatialremoteassist.app.call.CallState
+import com.spatialremoteassist.app.call.LiveCall
+import com.spatialremoteassist.core.ar.ArMath
+import com.spatialremoteassist.core.session.Envelope
+import com.spatialremoteassist.core.session.RtcKind
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.spatialremoteassist.app.AppConfig
 import com.spatialremoteassist.app.AppGraph
+import com.spatialremoteassist.app.SessionEndpoint
+import com.spatialremoteassist.app.SessionNotFound
 import com.spatialremoteassist.app.SpatialRemoteAssistApp
 import com.spatialremoteassist.app.net.Connection
 import com.spatialremoteassist.app.net.SessionClient
@@ -56,6 +70,8 @@ sealed interface SoundCheckUi {
 
 data class SessionUi(
     val code: String,
+    /** This device's Wi-Fi address when it hosts the session, for typing in if discovery is blocked. */
+    val address: String?,
     val me: Participant,
     val connection: Connection,
     val state: SessionState,
@@ -81,12 +97,17 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     val sound: StateFlow<SoundCheckUi> = _sound.asStateFlow()
 
     private val _session = MutableStateFlow<SessionClient?>(null)
-    private val _sessionCode = MutableStateFlow<String?>(null)
+    private val _endpoint = MutableStateFlow<SessionEndpoint?>(null)
+    private val _joining = MutableStateFlow(false)
+    val joining: StateFlow<Boolean> = _joining.asStateFlow()
+    val isExpertApp = AppConfig.isExpert
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val session: StateFlow<SessionUi?> = _session.flatMapLatest { client ->
         if (client == null) flowOf(null)
-        else combine(client.connection, client.state) { c, s -> SessionUi(_sessionCode.value.orEmpty(), client.me, c, s) }
+        else combine(client.connection, client.state) { c, s ->
+            SessionUi(_endpoint.value?.code.orEmpty(), _endpoint.value?.shareAddress, client.me, c, s)
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val snapshot: StateFlow<RobotSnapshot?> = combine(_ownSnapshot, session, _role) { own, s, role ->
@@ -122,7 +143,7 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     val lastResult: StateFlow<String?> = _lastResult.asStateFlow()
 
     init {
-        startPolling()
+        if (!isExpertApp) startPolling()
         // Owner devices mirror their view of the robot into the session.
         viewModelScope.launch {
             _ownSnapshot.filterNotNull().collect { s ->
@@ -200,24 +221,40 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- remote session ----
 
-    fun startOwnerSession(asTablet: Boolean, code: String?) {
+    /** Owner: start a new session ([code] null) or join one as the guide screen. */
+    fun startOwnerSession(asTablet: Boolean, code: String?, manualAddress: String? = null) {
         _role.value = if (asTablet) Role.OWNER_TABLET else Role.OWNER_PHONE
-        viewModelScope.launch {
-            val room = runCatching { code?.takeIf { it.length == 6 } ?: graph.relay.createRoom() }
-                .getOrElse { _error.value = "Can't reach the assist service: ${it.message}"; return@launch }
-            connect(room, Participant(UUID.randomUUID().toString(), _role.value, "Owner"))
+        open(Participant(UUID.randomUUID().toString(), _role.value, "Owner")) {
+            if (code == null) graph.hostSession() else graph.locateSession(code, manualAddress)
         }
     }
 
-    fun joinAsExpert(code: String, name: String) {
+    fun joinAsExpert(code: String, name: String, manualAddress: String? = null) {
         _role.value = Role.EXPERT
-        connect(code, Participant(UUID.randomUUID().toString(), Role.EXPERT, name.ifBlank { "Expert" }))
+        open(Participant(UUID.randomUUID().toString(), Role.EXPERT, name.ifBlank { "Expert" })) {
+            graph.locateSession(code, manualAddress)
+        }
     }
 
-    private fun connect(code: String, me: Participant) {
+    private fun open(me: Participant, endpoint: suspend () -> SessionEndpoint) {
+        if (_joining.value) return
+        _joining.value = true
+        viewModelScope.launch {
+            try {
+                val e = endpoint()
+                _endpoint.value = e
+                connect(e, me)
+            } catch (t: Throwable) {
+                _error.value = (t as? SessionNotFound)?.message ?: "Couldn't start the session: ${t.message}"
+            } finally {
+                _joining.value = false
+            }
+        }
+    }
+
+    private fun connect(endpoint: SessionEndpoint, me: Participant) {
         _session.value?.close()
-        val client = graph.relay.connect(code, me)
-        _sessionCode.value = code
+        val client = graph.relay.connect(endpoint.baseWsUrl, endpoint.code, me)
         _session.value = client
         // Start listening before the socket opens so no early request is missed.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -228,6 +265,12 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
                 if (m is SessionMessage.StepSync && _role.value == Role.OWNER_PHONE) {
                     _fix.value?.let { f -> if (f.state.value.procedure.id == m.procedureId && f.state.value.stepIndex != m.stepIndex) f.goTo(m.stepIndex) }
                 }
+                onSessionMessage(e)
+            }
+        }
+        viewModelScope.launch {
+            client.closeReason.filterNotNull().collect { reason ->
+                if (_session.value === client) _error.value = "Session disconnected: $reason"
             }
         }
         client.open()
@@ -239,10 +282,72 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- live video call (owner's phone sends its AR view; the expert watches and taps) ----
+
+    private val _call = MutableStateFlow<LiveCall?>(null)
+    val call: StateFlow<LiveCall?> = _call.asStateFlow()
+    private val _markRequests = MutableSharedFlow<SessionMessage.MarkRequest>(extraBufferCapacity = 16)
+    /** Expert taps on the video, for the AR view to turn into marks. */
+    val markRequests: SharedFlow<SessionMessage.MarkRequest> = _markRequests.asSharedFlow()
+
+    private fun onSessionMessage(e: Envelope) {
+        val client = _session.value ?: return
+        when (val m = e.message) {
+            is SessionMessage.Sync -> if (_role.value == Role.OWNER_PHONE) {
+                m.state.participants.firstOrNull { it.role == Role.EXPERT }?.let { callExpert(it.id) }
+            }
+            is SessionMessage.Join -> if (_role.value == Role.OWNER_PHONE && m.participant.role == Role.EXPERT) callExpert(m.participant.id)
+            is SessionMessage.Leave -> if (_call.value?.remoteId == m.participantId) endCall(notify = false)
+            is SessionMessage.MarkRequest -> if (_role.value == Role.OWNER_PHONE) _markRequests.tryEmit(m)
+            is SessionMessage.RtcSignal -> if (m.to == client.me.id) {
+                when {
+                    m.kind == RtcKind.HANGUP -> if (_call.value?.remoteId == e.from) endCall(notify = false)
+                    _role.value == Role.EXPERT && m.kind == RtcKind.OFFER -> {
+                        endCall(notify = false)
+                        newCall(e.from, sender = false).onSignal(m)
+                    }
+                    _call.value?.remoteId == e.from -> _call.value?.onSignal(m)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun newCall(remoteId: String, sender: Boolean): LiveCall {
+        val ctx = getApplication<Application>()
+        val mic = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val call = LiveCall(ctx, remoteId, sender, withAudio = mic, signal = { s -> _session.value?.send(s) })
+        _call.value = call
+        return call
+    }
+
+    private fun callExpert(expertId: String) {
+        if (_call.value?.remoteId == expertId && _call.value?.state?.value != CallState.ENDED) return
+        endCall(notify = false)
+        newCall(expertId, sender = true).start()
+    }
+
+    private fun endCall(notify: Boolean) {
+        _call.value?.close(notify)
+        _call.value = null
+    }
+
+    /** Expert: tap on the live video at (u, v), 0..1. */
+    fun requestMark(u: Float, v: Float, label: String) {
+        _session.value?.send(SessionMessage.MarkRequest(u, v, label))
+    }
+
+    /** Owner's AR view found the robot spot under an expert's tap. */
+    fun markOnRobot(point: Vec3, label: String) {
+        annotate(point, ArMath.nearestPart(point, orientation.value), label)
+    }
+
     fun leaveSession() {
+        endCall(notify = true)
         _session.value?.close()
         _session.value = null
-        _sessionCode.value = null
+        _endpoint.value = null
+        graph.stopHosting()
         _role.value = Role.OWNER_PHONE
     }
 
@@ -287,6 +392,7 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     fun chat(text: String) { if (text.isNotBlank()) _session.value?.send(SessionMessage.Chat(text.trim())) }
 
     override fun onCleared() {
+        endCall(notify = true)
         _session.value?.close()
         super.onCleared()
     }

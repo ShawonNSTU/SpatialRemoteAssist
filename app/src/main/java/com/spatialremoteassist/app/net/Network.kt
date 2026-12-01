@@ -49,10 +49,10 @@ class OkHttpTransport(
     }
 }
 
-class RelayApi(private val client: OkHttpClient, private val baseWsUrl: String) {
+class RelayApi(private val client: OkHttpClient, private val baseWsUrl: String = "") {
     private val httpBase = baseWsUrl.replaceFirst("ws://", "http://").replaceFirst("wss://", "https://")
 
-    /** Creates a room on the relay and returns its 6-digit code. */
+    /** Creates a room on a hosted relay and returns its 6-digit code. */
     suspend fun createRoom(): String = withContext(Dispatchers.IO) {
         val request = Request.Builder().url("$httpBase/rooms").post("".toRequestBody(OkHttpTransport.JSON)).build()
         client.newCall(request).execute().use { r ->
@@ -61,7 +61,10 @@ class RelayApi(private val client: OkHttpClient, private val baseWsUrl: String) 
         }
     }
 
-    fun connect(code: String, me: Participant): SessionClient = SessionClient(client, "$baseWsUrl/rooms/$code/ws", me)
+    fun connect(baseWsUrl: String, code: String, me: Participant): SessionClient =
+        SessionClient(client, "${baseWsUrl.trimEnd('/')}/rooms/$code/ws", me)
+
+    fun connect(code: String, me: Participant): SessionClient = connect(baseWsUrl, code, me)
 }
 
 enum class Connection { CONNECTING, CONNECTED, DISCONNECTED }
@@ -81,6 +84,9 @@ class SessionClient(
     val state: StateFlow<SessionState> = _state.asStateFlow()
     private val _connection = MutableStateFlow(Connection.CONNECTING)
     val connection: StateFlow<Connection> = _connection.asStateFlow()
+    private val _closeReason = MutableStateFlow<String?>(null)
+    /** Why the connection ended, when the other side said so. */
+    val closeReason: StateFlow<String?> = _closeReason.asStateFlow()
     private val _incoming = MutableSharedFlow<Envelope>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val incoming: SharedFlow<Envelope> = _incoming.asSharedFlow()
 
@@ -110,11 +116,19 @@ class SessionClient(
                 _incoming.tryEmit(e)
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                // The other side is closing (e.g. "No session with that code"): finish the handshake.
+                if (reason.isNotBlank()) _closeReason.value = reason
+                webSocket.close(1000, null)
+                _connection.value = Connection.DISCONNECTED
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 _connection.value = Connection.DISCONNECTED
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                _closeReason.value = t.message ?: "Connection failed"
                 _connection.value = Connection.DISCONNECTED
             }
         })

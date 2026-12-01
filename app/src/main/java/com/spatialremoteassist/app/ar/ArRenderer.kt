@@ -58,6 +58,7 @@ class ArRenderer(
     private val background = BackgroundRenderer()
     private val meshProgram = MeshProgram()
     private var robotMeshes: List<Mesh> = emptyList()
+    private var shadowMesh: Mesh? = null
     private var ring: Mesh? = null
     private val taps = ConcurrentLinkedQueue<Pair<Float, Float>>()
     private var anchor: Anchor? = null
@@ -72,18 +73,29 @@ class ArRenderer(
     @Volatile var marks: Map<String, Vec3> = emptyMap()
     @Volatile private var resetRequested = false
 
+    /** Receives the rendered view for the expert's live video, about 15 times a second. */
+    @Volatile var frameSink: com.spatialremoteassist.app.call.ArFrameSink? = null
+    /** Called on the GL thread when an expert's tap on the video lands on the robot. */
+    @Volatile var onMark: ((Vec3, String) -> Unit)? = null
+    private val markRequests = ConcurrentLinkedQueue<Triple<Float, Float, String>>()
+    private val capture = FrameCapture()
+
     private val _overlay = MutableStateFlow(OverlayFrame())
     val overlay: StateFlow<OverlayFrame> = _overlay.asStateFlow()
 
     fun onTap(x: Float, y: Float) { taps.add(x to y) }
+
+    /** The expert tapped the live video at (u, v), 0..1 from the top-left. */
+    fun requestMark(u: Float, v: Float, label: String) { markRequests.add(Triple(u, v, label)) }
     fun reset() { resetRequested = true }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         background.create()
         meshProgram.create()
-        robotMeshes = RobotGeometry.virtualRobot()
-        ring = RobotGeometry.floorRing(0.175f, 0.19f, floatArrayOf(0.37f, 0.88f, 0.83f))
+        robotMeshes = RobotGeometry.powerbot()
+        shadowMesh = RobotGeometry.shadow()
+        ring = RobotGeometry.floorRing(0.19f, 0.205f, floatArrayOf(0.37f, 0.88f, 0.83f))
         session.setCameraTextureName(background.textureId)
     }
 
@@ -94,6 +106,11 @@ class ArRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        drawScene()
+        frameSink?.let { sink -> capture.maybeCapture(width, height, sink) }
+    }
+
+    private fun drawScene() {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val frame = runCatching { session.update() }.getOrNull() ?: return
         background.draw(frame)
@@ -148,14 +165,30 @@ class ArRenderer(
         val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
 
         if (drawVirtualRobot) {
+            // Match the room's brightness so the model doesn't glow in a dim room.
+            val estimate = frame.lightEstimate
+            val light = if (estimate.state == com.google.ar.core.LightEstimate.State.VALID)
+                (estimate.pixelIntensity * 1.9f).coerceIn(0.35f, 1.25f) else 1f
+            val eye = floatArrayOf(camera.pose.tx(), camera.pose.ty(), camera.pose.tz())
+
+            shadowMesh?.let { sm ->
+                val shadowMvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, anchorMatrix, 0) }
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                GLES20.glDepthMask(false)
+                meshProgram.draw(sm, shadowMvp, anchorMatrix, sm.color, 1f, shadow = true)
+                GLES20.glDepthMask(true)
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
+
             val pulse = 0.5f + 0.5f * sin(now / 1e9f * 2f * PI.toFloat() * 1.2f)
             for (mesh in robotMeshes) {
                 val color = when (mesh.part) {
                     in faultParts -> mix(floatArrayOf(1f, 0.42f, 0.37f), floatArrayOf(1f, 0.75f, 0.7f), pulse)
-                    in warnParts -> floatArrayOf(1f, 0.77f, 0.42f)
+                    in warnParts -> mix(mesh.color, floatArrayOf(1f, 0.77f, 0.42f), 0.6f)
                     else -> mesh.color
                 }
-                meshProgram.draw(mesh, mvp, model, color, 1f)
+                meshProgram.draw(mesh, mvp, model, color, 1f, eye, light)
             }
         } else {
             ring?.let { r ->
@@ -168,6 +201,11 @@ class ArRenderer(
         }
 
         val orientation = targetOrientation
+        while (true) {
+            val (u, v, label) = markRequests.poll() ?: break
+            if (flipping) continue
+            ArMath.screenToRobot(u, v, view, projection, anchorMatrix, orientation)?.let { p -> onMark?.invoke(p, label) }
+        }
         val hidden = RobotPart.entries.filterNot { faceVisible(it, orientation) }.toSet()
         val parts = if (flipping) emptyMap() else RobotPart.entries.associateWith { part ->
             val local = if (part in hidden) part.local.copy(y = if (orientation == RobotOrientation.UPRIGHT) h else 0f) else part.local
@@ -204,4 +242,58 @@ class ArRenderer(
     }
 
     private fun mix(a: FloatArray, b: FloatArray, t: Float) = FloatArray(3) { a[it] + (b[it] - a[it]) * min(1f, t) }
+}
+
+/**
+ * Copies what was just drawn into a small top-down RGBA image for the video call:
+ * a GPU blit (which also flips it right way up) into a 480-pixel-wide buffer, then a read.
+ */
+private class FrameCapture(private val targetWidth: Int = 480, private val intervalMs: Long = 66) {
+    private var fbo = 0
+    private var rbo = 0
+    private var w = 0
+    private var h = 0
+    private var buffer: java.nio.ByteBuffer? = null
+    private var lastNs = 0L
+
+    fun maybeCapture(surfaceW: Int, surfaceH: Int, sink: com.spatialremoteassist.app.call.ArFrameSink) {
+        val now = System.nanoTime()
+        if (now - lastNs < intervalMs * 1_000_000) return
+        lastNs = now
+        if (surfaceW <= 1 || surfaceH <= 1) return
+        val tw = targetWidth
+        // Multiples of 16 keep hardware video encoders happy.
+        val th = ((surfaceH.toFloat() / surfaceW * tw).toInt() / 16) * 16
+        if (tw != w || th != h || fbo == 0) allocate(tw, th)
+        val buf = buffer ?: return
+        android.opengl.GLES30.glBindFramebuffer(android.opengl.GLES30.GL_READ_FRAMEBUFFER, 0)
+        android.opengl.GLES30.glBindFramebuffer(android.opengl.GLES30.GL_DRAW_FRAMEBUFFER, fbo)
+        android.opengl.GLES30.glBlitFramebuffer(
+            0, 0, surfaceW, surfaceH, 0, h, w, 0,
+            GLES20.GL_COLOR_BUFFER_BIT, GLES20.GL_LINEAR,
+        )
+        android.opengl.GLES30.glBindFramebuffer(android.opengl.GLES30.GL_READ_FRAMEBUFFER, fbo)
+        buf.clear()
+        GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        buf.position(0)
+        sink.onFrame(buf, w, h, now)
+    }
+
+    private fun allocate(tw: Int, th: Int) {
+        if (fbo != 0) {
+            GLES20.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
+            GLES20.glDeleteRenderbuffers(1, intArrayOf(rbo), 0)
+        }
+        val ids = IntArray(1)
+        GLES20.glGenFramebuffers(1, ids, 0); fbo = ids[0]
+        GLES20.glGenRenderbuffers(1, ids, 0); rbo = ids[0]
+        GLES20.glBindRenderbuffer(GLES20.GL_RENDERBUFFER, rbo)
+        GLES20.glRenderbufferStorage(GLES20.GL_RENDERBUFFER, android.opengl.GLES30.GL_RGBA8, tw, th)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+        GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_RENDERBUFFER, rbo)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        w = tw; h = th
+        buffer = java.nio.ByteBuffer.allocateDirect(tw * th * 4).order(java.nio.ByteOrder.nativeOrder())
+    }
 }

@@ -108,15 +108,15 @@ object RepairProcedures {
             ),
         ),
         RepairProcedure(
-            "clear-lidar", "Clear the LiDAR sensor",
+            "clear-camera", "Clean the navigation camera",
             listOf(
                 RepairStep(
                     "Check around the sensor",
                     "Remove anything resting on the round sensor on top, then wipe its window with a dry cloth.",
-                    RobotPart.LIDAR, RobotOrientation.UPRIGHT, ArCue.WIPE,
+                    RobotPart.NAV_CAMERA, RobotOrientation.UPRIGHT, ArCue.WIPE,
                     ownerAction = OwnerAction.SERVICE_PART,
                 ),
-                test(RobotPart.LIDAR),
+                test(RobotPart.NAV_CAMERA),
             ),
         ),
         RepairProcedure(

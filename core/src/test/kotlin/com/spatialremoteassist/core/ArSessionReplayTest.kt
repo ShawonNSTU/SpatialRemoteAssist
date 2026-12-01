@@ -30,8 +30,8 @@ class ArSessionReplayTest {
     @Test
     fun `upright robot puts parts at anchor plus local offset`() {
         val anchor = ArMath.translation(Vec3(1f, 0f, -2f))
-        val p = ArMath.robotToWorld(anchor, RobotPart.LIDAR.local, RobotOrientation.UPRIGHT)
-        near(p.x, 1f); near(p.y, 0.115f); near(p.z, -1.96f)
+        val p = ArMath.robotToWorld(anchor, RobotPart.NAV_CAMERA.local, RobotOrientation.UPRIGHT)
+        near(p.x, 1f); near(p.y, 0.165f); near(p.z, -2.075f)
     }
 
     @Test
@@ -57,6 +57,51 @@ class ArSessionReplayTest {
         val above = ArMath.project(Vec3(0f, 0.5f, -2f), ArMath.identity(), proj, 1000, 2000)
         assertTrue(above.y < 1000f)
         assertFalse(ArMath.project(Vec3(0f, 0f, 2f), ArMath.identity(), proj, 1000, 2000).visible)
+    }
+
+    @Test
+    fun `tapping the expert's video lands on the right part of the robot`() {
+        // Camera 0.6 m above the floor, 0.6 m in front of the robot, looking down at it.
+        val eye = Vec3(0f, 0.6f, 0.6f)
+        val view = lookAt(eye, Vec3(0f, 0f, 0f))
+        val proj = perspective(60.0, 1000f / 2000f)
+        val anchor = ArMath.identity()
+        fun tapOn(part: RobotPart, o: RobotOrientation): Vec3? {
+            val world = ArMath.robotToWorld(anchor, part.local, o)
+            val sp = ArMath.project(world, view, proj, 1000, 2000)
+            return ArMath.screenToRobot(sp.x / 1000f, sp.y / 2000f, view, proj, anchor, o)
+        }
+        val bin = tapOn(RobotPart.DUSTBIN, RobotOrientation.UPRIGHT)!!
+        assertEquals(RobotPart.DUSTBIN, ArMath.nearestPart(bin, RobotOrientation.UPRIGHT))
+        near(bin.y, ArMath.ROBOT_HEIGHT_M, 1e-3f)
+
+        val brush = tapOn(RobotPart.MAIN_BRUSH, RobotOrientation.FLIPPED)!!
+        near(brush.x, 0f, 2e-3f); near(brush.z, RobotPart.MAIN_BRUSH.local.z, 2e-3f)
+        assertEquals(RobotPart.MAIN_BRUSH, ArMath.nearestPart(brush, RobotOrientation.FLIPPED))
+
+        // Tapping the floor far from the robot is not a mark on the robot.
+        assertEquals(null, ArMath.screenToRobot(0.02f, 0.98f, view, proj, anchor, RobotOrientation.UPRIGHT))
+    }
+
+    private fun perspective(fovYDeg: Double, aspect: Float, near: Float = 0.05f, far: Float = 30f): FloatArray {
+        val f = 1f / kotlin.math.tan(Math.toRadians(fovYDeg / 2)).toFloat()
+        return FloatArray(16).also {
+            it[0] = f / aspect; it[5] = f; it[10] = (far + near) / (near - far); it[11] = -1f; it[14] = 2 * far * near / (near - far)
+        }
+    }
+
+    private fun lookAt(eye: Vec3, target: Vec3): FloatArray {
+        fun norm(v: Vec3) = v * (1f / v.length())
+        fun cross(a: Vec3, b: Vec3) = Vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        val f = norm(target - eye)
+        val s = norm(cross(f, Vec3(0f, 1f, 0f)))
+        val u = cross(s, f)
+        return floatArrayOf(
+            s.x, u.x, -f.x, 0f,
+            s.y, u.y, -f.y, 0f,
+            s.z, u.z, -f.z, 0f,
+            -(s.x * eye.x + s.y * eye.y + s.z * eye.z), -(u.x * eye.x + u.y * eye.y + u.z * eye.z), f.x * eye.x + f.y * eye.y + f.z * eye.z, 1f,
+        )
     }
 
     @Test
