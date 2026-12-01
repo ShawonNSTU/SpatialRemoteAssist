@@ -1,6 +1,13 @@
 package com.spatialremoteassist.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +76,10 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
     var tool by remember { mutableStateOf(DrawTool.CIRCLE) }
     var penColor by remember { mutableStateOf(PenColors.first()) }
     val call by vm.call.collectAsState()
+    val sessionStart = remember(session?.code) { System.currentTimeMillis() }
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(session?.code) { while (true) { kotlinx.coroutines.delay(1000); tick++ } }
+    @Suppress("UNUSED_EXPRESSION") tick
 
     val s = session
     val state = s?.state
@@ -78,23 +89,29 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
     val left: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Leave session", tint = Palette.Text) }
-                val connected = s?.connection == Connection.CONNECTED
-                Pill(if (connected) "Live · ${s?.code}" else "Connecting · ${s?.code ?: "…"}", if (connected) Palette.Fault else Palette.Warn, Palette.FaultBg)
-                Text(
-                    if (isExpert) "Remote session with the technician" else "Guide screen",
-                    color = Palette.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
-                )
+                GlassIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Leave session", onBack)
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            if (isExpert) "Remote session" else "Guide screen",
+                            color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+                        )
+                        val connected = s?.connection == Connection.CONNECTED
+                        if (connected) LiveBadge("LIVE · ${elapsed(sessionStart)}") else Pill("Connecting", Palette.Warn)
+                    }
+                    val tech = state?.participants?.firstOrNull { it.role == Role.OWNER_PHONE }
+                    Text(
+                        listOfNotNull("Code ${s?.code ?: "…"}", tech?.let { "with the technician" }, snapshot?.room).joinToString(" · "),
+                        color = Palette.Muted, fontSize = 13.sp,
+                    )
+                }
             }
             error?.let { Text(it, color = Palette.FaultSoft, fontSize = 13.sp) }
             val liveCall = call
-            if (liveCall != null && !showRobotView) DrawToolbar(
-                tool = tool, onTool = { tool = it },
-                color = penColor, onColor = { penColor = it },
-                markLabel = markLabel, onMarkLabel = { markLabel = it },
-                onUndo = vm::undoSketch, onClear = vm::clearAnnotations,
-            )
-            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(Color(0xFF2B3138))) {
+            Box(
+                Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp)).background(Color(0xFF0B1015))
+                    .border(1.dp, Palette.Line, RoundedCornerShape(28.dp)),
+            ) {
                 if (liveCall != null && !showRobotView) {
                     LiveVideoPanel(
                         liveCall, tool, penColor,
@@ -117,10 +134,18 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     onTap = { point, part -> vm.annotate(point, part, markLabel) },
                 )
                 if (liveCall != null) {
-                    TextButton(
-                        onClick = { showRobotView = !showRobotView },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                    ) { Text(if (showRobotView) "Show live video" else "Show robot view") }
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(10.dp).clip(RoundedCornerShape(50)).background(Palette.Scrim)
+                            .border(1.dp, Palette.Line, RoundedCornerShape(50))
+                            .clickable { showRobotView = !showRobotView }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) { Text(if (showRobotView) "Live video" else "Robot view", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    if (!showRobotView) DrawToolbar(
+                        tool = tool, onTool = { tool = it },
+                        color = penColor, onColor = { penColor = it },
+                        markLabel = markLabel, onMarkLabel = { markLabel = it },
+                        onUndo = vm::undoSketch, onClear = vm::clearAnnotations,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+                    )
                 }
                 if (liveCall == null || showRobotView) Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Pill(
@@ -231,31 +256,73 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
 
 val PenColors = listOf(Color(0xFFFF4D4D), Color(0xFFFFC46B), Color(0xFF5EE0D3))
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** Floating glass toolbar over the live video: drawing tools, colours, undo and clear. */
 @Composable
 private fun DrawToolbar(
     tool: DrawTool, onTool: (DrawTool) -> Unit,
     color: Color, onColor: (Color) -> Unit,
     markLabel: String, onMarkLabel: (String) -> Unit,
     onUndo: () -> Unit, onClear: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        DrawTool.entries.forEach { t -> FilterChip(selected = tool == t, onClick = { onTool(t) }, label = { Text(t.label) }) }
-        PenColors.forEach { c ->
-            androidx.compose.material3.IconButton(onClick = { onColor(c) }, modifier = Modifier.size(40.dp)) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (tool == DrawTool.TAG) Row(
+            Modifier.clip(RoundedCornerShape(50)).background(Palette.Scrim).border(1.dp, Palette.Line, RoundedCornerShape(50)).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf("Check here", "Hair here", "Remove this").forEach { label ->
+                val sel = markLabel == label
                 Box(
-                    Modifier.size(if (c == color) 26.dp else 20.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c)
-                        .then(if (c == color) Modifier.border(2.dp, Color.White, androidx.compose.foundation.shape.CircleShape) else Modifier),
-                )
+                    Modifier.clip(RoundedCornerShape(50)).background(if (sel) Palette.AccentGradient else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                        .clickable { onMarkLabel(label) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                ) { Text(label, color = if (sel) Palette.OnAccent else Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             }
         }
-        if (tool == DrawTool.TAG) listOf("Check here", "Hair here", "Remove this").forEach { label ->
-            FilterChip(selected = markLabel == label, onClick = { onMarkLabel(label) }, label = { Text(label) })
+        Row(
+            Modifier.clip(RoundedCornerShape(50)).background(Color(0xE60A0F15)).border(1.dp, Palette.Line, RoundedCornerShape(50))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            DrawTool.entries.forEach { t ->
+                val sel = tool == t
+                val icon = when (t) {
+                    DrawTool.TAG -> Icons.Filled.Place
+                    DrawTool.CIRCLE -> AppIcons.Circle
+                    DrawTool.ARROW -> Icons.AutoMirrored.Filled.ArrowForward
+                    DrawTool.PEN -> AppIcons.Pen
+                }
+                Box(
+                    Modifier.size(44.dp).clip(CircleShape)
+                        .background(if (sel) Palette.AccentGradient else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                        .clickable { onTool(t) },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(icon, contentDescription = t.label, tint = if (sel) Palette.OnAccent else Palette.Text, modifier = Modifier.size(22.dp)) }
+            }
+            Box(Modifier.size(1.dp, 28.dp).background(Palette.Line))
+            PenColors.forEach { c ->
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).clickable { onColor(c) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(if (c == color) 24.dp else 18.dp).clip(CircleShape).background(c)
+                            .then(if (c == color) Modifier.border(2.dp, Color.White, CircleShape) else Modifier),
+                    )
+                }
+            }
+            Box(Modifier.size(1.dp, 28.dp).background(Palette.Line))
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onUndo), contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Undo", tint = Palette.Text, modifier = Modifier.size(20.dp))
+            }
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClear), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Delete, contentDescription = "Clear", tint = Palette.FaultSoft, modifier = Modifier.size(20.dp))
+            }
         }
-        TextButton(onClick = onUndo) { Text("Undo") }
-        TextButton(onClick = onClear) { Text("Clear") }
     }
+}
+
+private fun elapsed(start: Long): String {
+    val s = ((System.currentTimeMillis() - start) / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
 }

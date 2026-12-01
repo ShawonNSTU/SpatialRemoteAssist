@@ -37,7 +37,7 @@ object AppConfig {
 }
 
 /** Where a session lives and how to reach it. */
-data class SessionEndpoint(val code: String, val baseWsUrl: String, val shareAddress: String?)
+data class SessionEndpoint(val code: String, val baseWsUrl: String, val shareAddress: String?, val port: Int? = null)
 
 class SessionNotFound(message: String) : Exception(message)
 
@@ -95,15 +95,20 @@ class AppGraph(private val app: Application) {
             return SessionEndpoint(api.createRoom(), AppConfig.cloudRelayUrl, null)
         }
         val server = withContext(Dispatchers.IO) {
-            localServer ?: LocalSessionServer(LocalSessionServer.PORT).also { s ->
-                s.start()
-                check(s.awaitStarted()) { "Couldn't start the session on this device" }
-                localServer = s
-            }
+            localServer ?: run {
+                // Usual port first; if something else holds it, try the next few.
+                (0 until 8).firstNotNullOfOrNull { i ->
+                    val s = LocalSessionServer(LocalSessionServer.PORT + i)
+                    s.start()
+                    if (s.awaitStarted()) s else { runCatching { s.stop(100) }; null }
+                } ?: error("Couldn't start the session on this device")
+            }.also { localServer = it }
         }
+        val port = server.port
         val code = server.registry.create().code
-        discovery.advertise(code, LocalSessionServer.PORT)
-        return SessionEndpoint(code, "ws://127.0.0.1:${LocalSessionServer.PORT}", discovery.localAddress())
+        discovery.advertise(code, port)
+        val shown = discovery.localAddress()?.let { if (port == LocalSessionServer.PORT) it else "$it:$port" }
+        return SessionEndpoint(code, "ws://127.0.0.1:$port", shown, port)
     }
 
     /**

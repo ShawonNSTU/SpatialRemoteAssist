@@ -99,14 +99,14 @@ fun RobotSchematic(
                 if (s.level != PartStatus.Level.OK) {
                     drawCircle(color, radius = 0.035f * m.scale, center = c, style = Stroke(width = 5f))
                 }
-                val text = measurer.measure(part.displayName, TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                val text = measurer.measure(part.displayName, TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = Manrope))
                 drawText(text, topLeft = Offset(c.x - text.size.width / 2, c.y + 0.04f * m.scale))
             }
             for (a in annotations) {
                 val c = m.toScreen(a.point)
                 drawCircle(Color(a.colorArgb), radius = 14f, center = c)
                 drawCircle(Color.White, radius = 14f, center = c, style = Stroke(width = 3f))
-                val text = measurer.measure(a.label, TextStyle(color = Color(0xFF2A1B00), fontSize = 13.sp, fontWeight = FontWeight.Bold))
+                val text = measurer.measure(a.label, TextStyle(color = Color(0xFF2A1B00), fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = Manrope))
                 val tl = Offset(c.x + 20f, c.y - text.size.height - 8f)
                 drawRoundRect(Color(a.colorArgb), tl - Offset(10f, 6f), Size(text.size.width + 20f, text.size.height + 12f), CornerRadius(14f))
                 drawText(text, topLeft = tl)

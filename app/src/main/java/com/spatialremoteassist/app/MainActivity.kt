@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.spatialremoteassist.app.ui.ArDiagnosisScreen
+import com.spatialremoteassist.app.ui.AppBackground
 import com.spatialremoteassist.app.ui.AssistTheme
 import com.spatialremoteassist.app.ui.AssistViewModel
 import com.spatialremoteassist.app.ui.HomeScreen
@@ -38,7 +39,7 @@ class MainActivity : ComponentActivity() {
             AssistTheme {
                 var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
                 BackHandler(enabled = screen != Screen.HOME) { screen = Screen.HOME }
-                Box(Modifier.fillMaxSize().background(Palette.Ground).safeDrawingPadding()) {
+                AppBackground(Modifier.safeDrawingPadding()) {
                     when (screen) {
                         Screen.HOME -> HomeScreen(vm, navigate = { screen = it })
                         Screen.AR -> ArDiagnosisScreen(vm, onBack = { screen = Screen.HOME })

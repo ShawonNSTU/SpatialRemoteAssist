@@ -4,6 +4,21 @@ Proof of concept for **SmartThings AR Care**: remote diagnosis of a SmartThings 
 
 The owner points a phone at the robot. The app reads the robot's live data from SmartThings, works out the likely fault, highlights the part on the robot in AR, and walks the owner through the fix step by step. The robot itself confirms the fix with a self-test. If that fails, a Samsung expert joins a live session from a tablet. The expert sees the same robot data, places marks that show up on the owner's AR view, and can run checks on the robot remotely.
 
+## Screens
+
+| Technician home | AR diagnosis (live session) | Guided fix |
+| --- | --- | --- |
+| ![](docs/screenshots/1-home.png) | ![](docs/screenshots/2-ar-session.png) | ![](docs/screenshots/3-guided-fix.png) |
+
+| Stuck-spot replay | Expert: join | Tablet guide screen |
+| --- | --- | --- |
+| ![](docs/screenshots/4-replay.png) | ![](docs/screenshots/6-expert-home.png) | ![](docs/screenshots/5-tablet-guide-screen.png) |
+
+These are rendered on a computer by the screenshot tests (`ScreenshotTest`). There is no camera there, so the AR screen shows its loading state where the live camera and 3D robot appear on a phone. Regenerate them with:
+`./gradlew :app:testOwnerDebugUnitTest :app:testExpertDebugUnitTest --tests '*ScreenshotTest*' -Proborazzi.record=true` (output in `app/build/screens`).
+
+Design: dark glass panels over soft teal and blue glows, teal-to-blue gradient actions, Manrope type (SIL Open Font License, `licenses/Manrope-OFL.txt`), animated gauges, pulsing live indicators, and a full-screen AR camera with floating controls.
+
 ## Two apps
 
 The build makes two APKs from one code base:

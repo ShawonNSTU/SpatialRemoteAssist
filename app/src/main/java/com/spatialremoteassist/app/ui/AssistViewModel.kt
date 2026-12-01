@@ -83,6 +83,8 @@ data class SessionUi(
     val me: Participant,
     val connection: Connection,
     val state: SessionState,
+    /** Port of the session hosted on this device, if it hosts one. */
+    val port: Int? = null,
 )
 
 class AssistViewModel(app: Application) : AndroidViewModel(app) {
@@ -114,7 +116,7 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     val session: StateFlow<SessionUi?> = _session.flatMapLatest { client ->
         if (client == null) flowOf(null)
         else combine(client.connection, client.state) { c, s ->
-            SessionUi(_endpoint.value?.code.orEmpty(), _endpoint.value?.shareAddress, client.me, c, s)
+            SessionUi(_endpoint.value?.code.orEmpty(), _endpoint.value?.shareAddress, client.me, c, s, _endpoint.value?.port)
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 

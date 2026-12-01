@@ -6,6 +6,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,9 +79,15 @@ fun ReplayScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     Text("Recent runs · where the robot got stuck and why", color = Palette.Muted, fontSize = 13.sp)
                 }
             }
-            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(Color(0xFF6A5644))) {
-                FloorMap(snapshot?.path.orEmpty(), spots, Modifier.fillMaxSize().padding(16.dp))
+            Box(
+                Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp))
+                    .background(Brush.verticalGradient(listOf(Color(0xFF0E1A26), Color(0xFF0A1118))))
+                    .border(1.dp, Palette.Line, RoundedCornerShape(28.dp)),
+            ) {
+                FloorMap(snapshot?.path.orEmpty(), spots, Modifier.fillMaxSize().padding(18.dp))
+                Pill("Last 7 runs", Palette.Accent, modifier = Modifier.align(Alignment.TopStart).padding(12.dp))
             }
+            SpotLegend(spots)
         }
     }
 
@@ -155,9 +166,39 @@ private fun Envelope(values: List<Float>, grinding: Boolean) {
     }
 }
 
+/** Numbered list matching the markers on the map. */
+@Composable
+private fun SpotLegend(spots: List<StuckSpot>) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        spots.take(4).forEachIndexed { i, s ->
+            val color = if (s.severe) Palette.Fault else Palette.Warn
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Card)
+                    .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(16.dp)).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.size(30.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+                    Text("${i + 1}", color = Color(0xFF14080A), fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${s.cause.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }} · stuck ${s.count}×",
+                        color = Palette.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                    )
+                    Text(s.advice.text, color = Palette.Muted, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+/** Blueprint-style floor plan: grid, the robot's route glowing, numbered stuck spots. */
 @Composable
 private fun FloorMap(path: List<MapPoint>, spots: List<StuckSpot>, modifier: Modifier) {
     val measurer = rememberTextMeasurer()
+    val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "spots")
+    val p by pulse.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1600)), label = "p")
     Canvas(modifier.semantics { contentDescription = "Floor map with ${spots.size} stuck spots" }) {
         val xs = path.map { it.x } + spots.map { it.x }
         val ys = path.map { it.y } + spots.map { it.y }
@@ -165,30 +206,38 @@ private fun FloorMap(path: List<MapPoint>, spots: List<StuckSpot>, modifier: Mod
         val minX = xs.min() - 0.4f; val maxX = xs.max() + 0.4f
         val minY = ys.min() - 0.4f; val maxY = ys.max() + 0.4f
         val scale = min(size.width / (maxX - minX), size.height / (maxY - minY))
-        fun at(x: Float, y: Float) = Offset((x - minX) * scale, (y - minY) * scale)
+        val ox = (size.width - (maxX - minX) * scale) / 2
+        val oy = (size.height - (maxY - minY) * scale) / 2
+        fun at(x: Float, y: Float) = Offset(ox + (x - minX) * scale, oy + (y - minY) * scale)
 
-        drawRect(Color(0x33FFFFFF), at(minX + 0.2f, minY + 0.2f), androidx.compose.ui.geometry.Size((maxX - minX - 0.4f) * scale, (maxY - minY - 0.4f) * scale), style = Stroke(3f))
+        // Grid every 0.5 m.
+        var gx = kotlin.math.ceil(minX * 2) / 2
+        while (gx <= maxX) { drawLine(Color(0x12FFFFFF), at(gx, minY), at(gx, maxY), 1f); gx += 0.5f }
+        var gy = kotlin.math.ceil(minY * 2) / 2
+        while (gy <= maxY) { drawLine(Color(0x12FFFFFF), at(minX, gy), at(maxX, gy), 1f); gy += 0.5f }
+        // Room outline.
+        drawRoundRect(
+            Color(0x40FFFFFF), at(minX + 0.2f, minY + 0.2f),
+            androidx.compose.ui.geometry.Size((maxX - minX - 0.4f) * scale, (maxY - minY - 0.4f) * scale),
+            androidx.compose.ui.geometry.CornerRadius(18f), style = Stroke(2.5f),
+        )
         if (path.size > 1) {
-            val p = Path().apply {
+            val route = Path().apply {
                 moveTo(at(path[0].x, path[0].y).x, at(path[0].x, path[0].y).y)
                 path.drop(1).forEach { val o = at(it.x, it.y); lineTo(o.x, o.y) }
             }
-            drawPath(p, Palette.Accent, style = Stroke(width = 4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 14f))))
+            drawPath(route, Palette.Accent.copy(alpha = 0.18f), style = Stroke(width = 14f, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+            drawPath(route, Palette.Accent, style = Stroke(width = 3f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))))
         }
-        spots.forEach { s ->
+        spots.take(4).forEachIndexed { i, s ->
             val c = at(s.x, s.y)
             val color = if (s.severe) Palette.Fault else Palette.Warn
-            drawCircle(color.copy(alpha = 0.3f), radius = 26f + 4f * s.count, center = c)
-            drawCircle(color, radius = 26f + 4f * s.count, center = c, style = Stroke(5f))
-            val title = measurer.measure("${s.cause.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }} · ${s.count}×",
-                TextStyle(color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold))
-            val body = measurer.measure(s.advice.text, TextStyle(color = Palette.Text, fontSize = 12.sp))
-            val boxW = max(title.size.width, body.size.width) + 24f
-            val boxH = title.size.height + body.size.height + 20f
-            val tl = Offset((c.x + 36f).coerceAtMost(size.width - boxW), (c.y - boxH / 2).coerceIn(0f, size.height - boxH))
-            drawRoundRect(Palette.Scrim, tl, androidx.compose.ui.geometry.Size(boxW, boxH), androidx.compose.ui.geometry.CornerRadius(18f))
-            drawText(title, topLeft = tl + Offset(12f, 10f))
-            drawText(body, topLeft = tl + Offset(12f, 10f + title.size.height))
+            val r = 18f + 3f * s.count
+            drawCircle(color.copy(alpha = (1f - p) * 0.45f), radius = r * (1f + p * 0.9f), center = c)
+            drawCircle(color.copy(alpha = 0.25f), radius = r, center = c)
+            drawCircle(color, radius = r * 0.62f, center = c)
+            val label = measurer.measure("${i + 1}", TextStyle(color = Color(0xFF14080A), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, fontFamily = Manrope))
+            drawText(label, topLeft = Offset(c.x - label.size.width / 2, c.y - label.size.height / 2))
         }
     }
 }

@@ -61,6 +61,7 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -89,6 +90,21 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(project(":relay"))
     testImplementation(libs.ktor.server.netty)
+}
+
+// Screenshot tests (Roborazzi) write PNGs to app/build/outputs/roborazzi when run with -Proborazzi.record=true.
+tasks.withType<Test>().configureEach {
+    systemProperty("roborazzi.test.record", project.findProperty("roborazzi.record")?.toString() ?: "false")
+    maxHeapSize = "3g"
+    // Robolectric downloads its Android runtime at test time; use Google's Maven Central mirror.
+    systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+    systemProperty("robolectric.dependency.repo.id", "google-maven-central")
 }
