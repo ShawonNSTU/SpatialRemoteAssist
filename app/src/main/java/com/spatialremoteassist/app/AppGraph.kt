@@ -58,7 +58,7 @@ class AppGraph(private val app: Application) {
 
     /** Present only in the owner app in virtual mode. The expert app never talks to a robot. */
     val virtualRobot: VirtualRobotVacuum? =
-        if (!AppConfig.isExpert && mode == DeviceMode.VIRTUAL) VirtualRobotVacuum(VirtualFault.BRUSH_TANGLE, faultActiveAtStart = true) else null
+        if (!AppConfig.isExpert && mode == DeviceMode.VIRTUAL) VirtualRobotVacuum(VirtualFault.OBSTACLE, faultActiveAtStart = true) else null
 
     val gateway: RobotGateway by lazy {
         when (val robot = virtualRobot) {
@@ -66,7 +66,7 @@ class AppGraph(private val app: Application) {
                 OkHttpTransport(http, "https://api.smartthings.com", BuildConfig.SMARTTHINGS_TOKEN),
                 BuildConfig.SMARTTHINGS_DEVICE_ID,
             )
-            else -> VirtualSmartThingsBackend(robot, label = "POWERbot").let { SmartThingsRobotGateway(it, it.deviceId) }
+            else -> VirtualSmartThingsBackend(robot, label = "POWERbot", roomName = "Hotel lobby · Level 2").let { SmartThingsRobotGateway(it, it.deviceId) }
         }
     }
 
@@ -115,7 +115,7 @@ class AppGraph(private val app: Application) {
         val address = manualAddress?.trim()?.takeIf { it.isNotEmpty() }
             ?.let { if (it.contains(':')) it else "$it:${LocalSessionServer.PORT}" }
             ?: discovery.find(code)
-            ?: throw SessionNotFound("Couldn't find session $code on this Wi-Fi. Check both devices are on the same network, or enter the address shown on the owner's phone.")
+            ?: throw SessionNotFound("Couldn't find session $code on this Wi-Fi. Check both devices are on the same network, or enter the address shown on the technician's phone.")
         return SessionEndpoint(code, "ws://$address", null)
     }
 

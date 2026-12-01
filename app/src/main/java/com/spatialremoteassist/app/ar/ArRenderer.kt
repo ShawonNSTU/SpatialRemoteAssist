@@ -11,6 +11,12 @@ import com.google.ar.core.Session
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import com.spatialremoteassist.core.ar.ArMath
+import com.spatialremoteassist.core.ar.CameraPose
+import com.spatialremoteassist.core.ar.RobotPath
+import com.spatialremoteassist.core.ar.Sketching
+import com.spatialremoteassist.core.session.SessionMessage
+import com.spatialremoteassist.core.session.Sketch
+import com.spatialremoteassist.core.session.SketchKind
 import com.spatialremoteassist.core.ar.ScreenPoint
 import com.spatialremoteassist.core.guide.RobotOrientation
 import com.spatialremoteassist.core.model.RobotPart
@@ -40,6 +46,8 @@ data class OverlayFrame(
     val marks: Map<String, ScreenPoint> = emptyMap(),
     val centre: ScreenPoint? = null,
     val flipping: Boolean = false,
+    /** Just above the robot, for the floating status tag. */
+    val hud: ScreenPoint? = null,
 )
 
 /**
@@ -73,6 +81,44 @@ class ArRenderer(
     @Volatile var marks: Map<String, Vec3> = emptyMap()
     @Volatile private var resetRequested = false
 
+    // ---- expert drawings pinned in the room ----
+    /** Drawings to show, in the anchor frame (from the session). */
+    @Volatile var sketches: List<Sketch> = emptyList()
+    /** Called on the GL thread with a drawing the phone pinned in the room. */
+    @Volatile var onSketch: ((Sketch) -> Unit)? = null
+    private val sketchRequests = ConcurrentLinkedQueue<SessionMessage.SketchRequest>()
+    private var sketchMeshesFor: List<Sketch>? = null
+    private var sketchMeshes: List<Pair<Sketch, List<Mesh>>> = emptyList()
+    private var pin: Mesh? = null
+    /** Camera poses of recent video frames, so a drawing uses the view the expert actually saw. */
+    private val poses = object : LinkedHashMap<Long, CameraPose>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CameraPose>?) = size > 45
+    }
+    @Volatile var latestFrameId = 0L
+        private set
+    private var lastView: FloatArray? = null
+    private var lastProjection: FloatArray? = null
+
+    // ---- planned path and driving after a restart ----
+    /** Show the robot's route on the floor; red when something blocks it. */
+    @Volatile var showPath: Boolean = true
+    @Volatile var pathBlocked: Boolean = false
+    /** True once the robot is cleaning again: the 3D robot drives its route. */
+    @Volatile var driving: Boolean = false
+    @Volatile private var driveResetRequested = false
+    private var driveDistance = 0f
+    private var pathMesh: Mesh? = null
+    private var pathGlow: Mesh? = null
+
+    fun requestSketch(r: SessionMessage.SketchRequest) { sketchRequests.add(r) }
+
+    @Volatile private var snapshotRequest: Pair<java.io.File, () -> Unit>? = null
+    private val snapshotCapture = FrameCapture(targetWidth = 720, intervalMs = 0)
+
+    /** Saves the next rendered frame (camera, robot and drawings) as a PNG, then calls [done]. */
+    fun requestSnapshot(file: java.io.File, done: () -> Unit) { snapshotRequest = file to done }
+    fun resetDrive() { driveResetRequested = true }
+
     /** Receives the rendered view for the expert's live video, about 15 times a second. */
     @Volatile var frameSink: com.spatialremoteassist.app.call.ArFrameSink? = null
     /** Called on the GL thread when an expert's tap on the video lands on the robot. */
@@ -96,6 +142,11 @@ class ArRenderer(
         robotMeshes = RobotGeometry.powerbot()
         shadowMesh = RobotGeometry.shadow()
         ring = RobotGeometry.floorRing(0.19f, 0.205f, floatArrayOf(0.37f, 0.88f, 0.83f))
+        pin = RobotGeometry.pinCone()
+        val lifted = RobotPath.points.map { it.copy(y = 0.003f) }
+        pathMesh = RobotGeometry.ribbon(lifted, 0.035f, dash = 0.06f)
+        pathGlow = RobotGeometry.ribbon(lifted, 0.09f)
+        sketchMeshesFor = null
         session.setCameraTextureName(background.textureId)
     }
 
@@ -107,7 +158,26 @@ class ArRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         drawScene()
-        frameSink?.let { sink -> capture.maybeCapture(width, height, sink) }
+        snapshotRequest?.let { (file, done) ->
+            snapshotRequest = null
+            val captured = snapshotCapture.maybeCapture(width, height) { rgba, w, h, _ ->
+                val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                bitmap.copyPixelsFromBuffer(rgba)
+                Thread {
+                    runCatching { file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+                    bitmap.recycle()
+                    done()
+                }.start()
+            }
+            if (!captured) done()
+        }
+        frameSink?.let { sink ->
+            if (capture.maybeCapture(width, height, sink)) {
+                val v = lastView; val p = lastProjection
+                latestFrameId++
+                if (v != null && p != null) poses[latestFrameId] = CameraPose(v, p)
+            }
+        }
     }
 
     private fun drawScene() {
@@ -117,7 +187,7 @@ class ArRenderer(
         val camera = frame.camera
 
         if (resetRequested) {
-            anchor?.detach(); anchor = null; resetRequested = false; taps.clear()
+            anchor?.detach(); anchor = null; resetRequested = false; taps.clear(); driveDistance = 0f
         }
 
         if (camera.trackingState != TrackingState.TRACKING) {
@@ -140,6 +210,7 @@ class ArRenderer(
 
         val view = FloatArray(16).also { camera.getViewMatrix(it, 0) }
         val projection = FloatArray(16).also { camera.getProjectionMatrix(it, 0, 0.05f, 30f) }
+        lastView = view; lastProjection = projection
         val a = anchor?.takeIf { it.trackingState == TrackingState.TRACKING }
         if (a == null) {
             _overlay.value = OverlayFrame(if (floorFound) TrackingUi.READY_TO_PLACE else TrackingUi.FIND_FLOOR)
@@ -155,7 +226,12 @@ class ArRenderer(
         flipAngle = if (abs(target - flipAngle) <= step) target else flipAngle + step * Math.signum(target - flipAngle)
         val flipping = flipAngle != target
 
-        val anchorMatrix = FloatArray(16).also { a.pose.toMatrix(it, 0) }
+        val home = FloatArray(16).also { a.pose.toMatrix(it, 0) }
+        // Drive along the route once the robot is cleaning again.
+        if (driveResetRequested) { driveDistance = 0f; driveResetRequested = false }
+        if (driving && drawVirtualRobot) driveDistance = min(RobotPath.length, driveDistance + 0.22f * dt)
+        val drivePose = RobotPath.poseAt(driveDistance)
+        val anchorMatrix = ArMath.multiply(home, ArMath.multiply(ArMath.translation(Vec3(drivePose.x, 0f, drivePose.z)), ArMath.rotationY(drivePose.yaw)))
         val h = ArMath.ROBOT_HEIGHT_M
         val model = ArMath.multiply(
             anchorMatrix,
@@ -163,6 +239,10 @@ class ArRenderer(
         )
         val viewProjection = FloatArray(16).also { Matrix.multiplyMM(it, 0, projection, 0, view, 0) }
         val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
+
+        val homeMvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, home, 0) }
+        val seconds = now / 1e9f
+        if (showPath && drawVirtualRobot) drawPath(homeMvp, home, seconds)
 
         if (drawVirtualRobot) {
             // Match the room's brightness so the model doesn't glow in a dim room.
@@ -200,7 +280,18 @@ class ArRenderer(
             }
         }
 
+        drawSketches(homeMvp, viewProjection, home, seconds)
+
         val orientation = targetOrientation
+        while (true) {
+            val r = sketchRequests.poll() ?: break
+            if (flipping) continue
+            // The expert saw the video a moment ago: use the camera pose from then.
+            val pose = poses[r.frameId - 1] ?: poses[r.frameId] ?: CameraPose(view, projection)
+            Sketching.resolve(r.kind, r.points, pose, home, orientation)?.let { pts ->
+                onSketch?.invoke(Sketch(r.id, "", r.kind, pts, r.colorArgb))
+            }
+        }
         while (true) {
             val (u, v, label) = markRequests.poll() ?: break
             if (flipping) continue
@@ -215,8 +306,74 @@ class ArRenderer(
             ArMath.project(ArMath.robotToWorld(anchorMatrix, p, orientation), view, projection, width, height)
         }
         val centre = ArMath.project(ArMath.robotToWorld(anchorMatrix, Vec3(0f, h, 0f), RobotOrientation.UPRIGHT), view, projection, width, height)
-        _overlay.value = OverlayFrame(TrackingUi.PLACED, null, parts, hidden, markPoints, centre, flipping)
+        val hud = ArMath.project(ArMath.robotToWorld(anchorMatrix, Vec3(0f, 0.34f, 0f), RobotOrientation.UPRIGHT), view, projection, width, height)
+        _overlay.value = OverlayFrame(TrackingUi.PLACED, null, parts, hidden, markPoints, centre, flipping, hud)
     }
+
+    private fun blend(on: Boolean) {
+        if (on) {
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+        } else {
+            GLES20.glDepthMask(true)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+    }
+
+    private fun drawPath(mvp: FloatArray, model: FloatArray, seconds: Float) {
+        val core = pathMesh ?: return
+        val glow = pathGlow ?: return
+        val color = when {
+            pathBlocked -> floatArrayOf(1f, 0.36f, 0.32f)
+            driving -> floatArrayOf(0.37f, 0.88f, 0.83f)
+            else -> floatArrayOf(0.85f, 0.9f, 0.95f)
+        }
+        val pulse = 0.5f + 0.5f * sin(seconds * 4f)
+        blend(true)
+        meshProgram.draw(glow, mvp, model, color, if (pathBlocked) 0.12f + 0.12f * pulse else 0.12f, flat = true)
+        meshProgram.draw(core, mvp, model, color, 0.85f, flat = true)
+        blend(false)
+    }
+
+    private fun drawSketches(mvp: FloatArray, viewProjection: FloatArray, home: FloatArray, seconds: Float) {
+        val current = sketches
+        if (current !== sketchMeshesFor) {
+            sketchMeshes = current.map { sk ->
+                sk to when (sk.kind) {
+                    SketchKind.ARROW -> listOf(
+                        RobotGeometry.ribbon(sk.points, 0.05f), RobotGeometry.ribbon(sk.points, 0.018f),
+                        RobotGeometry.arrowHead(sk.points.first(), sk.points.last(), 0.09f),
+                    )
+                    else -> listOf(RobotGeometry.ribbon(sk.points, 0.05f), RobotGeometry.ribbon(sk.points, 0.018f))
+                }
+            }
+            sketchMeshesFor = current
+        }
+        if (sketchMeshes.isEmpty()) return
+        val pulse = 0.5f + 0.5f * sin(seconds * 3f)
+        blend(true)
+        for ((sk, meshes) in sketchMeshes) {
+            val c = argb(sk.colorArgb)
+            meshProgram.draw(meshes[0], mvp, home, c, 0.22f + 0.18f * pulse, flat = true)
+            meshProgram.draw(meshes[1], mvp, home, c, 1f, flat = true)
+            if (meshes.size > 2) meshProgram.draw(meshes[2], mvp, home, c, 1f, flat = true)
+        }
+        blend(false)
+        // A bobbing "look here" marker above every circle.
+        val cone = pin ?: return
+        for ((sk, _) in sketchMeshes) {
+            if (sk.kind != SketchKind.CIRCLE || sk.points.isEmpty()) continue
+            val cx = sk.points.map { it.x }.average().toFloat()
+            val cz = sk.points.map { it.z }.average().toFloat()
+            val y = sk.points.first().y + 0.16f + 0.035f * sin(seconds * 3.2f)
+            val model = ArMath.multiply(home, ArMath.multiply(ArMath.translation(Vec3(cx, y, cz)), ArMath.rotationY(seconds * 1.5f)))
+            val m = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
+            meshProgram.draw(cone, m, model, argb(sk.colorArgb), 1f, light = 1.1f)
+        }
+    }
+
+    private fun argb(c: Long) = floatArrayOf(((c shr 16) and 0xFF) / 255f, ((c shr 8) and 0xFF) / 255f, (c and 0xFF) / 255f)
 
     /** Parts on the bottom face are hidden while the robot is upright, and the top ones once it is turned over. */
     private fun faceVisible(part: RobotPart, o: RobotOrientation): Boolean = when (part.side) {
@@ -256,16 +413,17 @@ private class FrameCapture(private val targetWidth: Int = 480, private val inter
     private var buffer: java.nio.ByteBuffer? = null
     private var lastNs = 0L
 
-    fun maybeCapture(surfaceW: Int, surfaceH: Int, sink: com.spatialremoteassist.app.call.ArFrameSink) {
+    /** Returns true when a frame was sent. */
+    fun maybeCapture(surfaceW: Int, surfaceH: Int, sink: com.spatialremoteassist.app.call.ArFrameSink): Boolean {
         val now = System.nanoTime()
-        if (now - lastNs < intervalMs * 1_000_000) return
+        if (now - lastNs < intervalMs * 1_000_000) return false
         lastNs = now
-        if (surfaceW <= 1 || surfaceH <= 1) return
+        if (surfaceW <= 1 || surfaceH <= 1) return false
         val tw = targetWidth
         // Multiples of 16 keep hardware video encoders happy.
         val th = ((surfaceH.toFloat() / surfaceW * tw).toInt() / 16) * 16
         if (tw != w || th != h || fbo == 0) allocate(tw, th)
-        val buf = buffer ?: return
+        val buf = buffer ?: return false
         android.opengl.GLES30.glBindFramebuffer(android.opengl.GLES30.GL_READ_FRAMEBUFFER, 0)
         android.opengl.GLES30.glBindFramebuffer(android.opengl.GLES30.GL_DRAW_FRAMEBUFFER, fbo)
         android.opengl.GLES30.glBlitFramebuffer(
@@ -278,6 +436,7 @@ private class FrameCapture(private val targetWidth: Int = 480, private val inter
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         buf.position(0)
         sink.onFrame(buf, w, h, now)
+        return true
     }
 
     private fun allocate(tw: Int, th: Int) {

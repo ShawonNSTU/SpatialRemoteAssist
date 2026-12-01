@@ -103,6 +103,7 @@ class VirtualSmartThingsBackend(
                         attr("leftWheelCurrentRatio", JsonPrimitive(round2(s.leftWheelCurrent)))
                         attr("rightWheelCurrentRatio", JsonPrimitive(round2(s.rightWheelCurrent)))
                         attr("navCameraClear", JsonPrimitive(s.navCameraClear))
+                        attr("bumperPressed", JsonPrimitive(s.bumperPressed))
                         attr("cliffSensorSignal", JsonPrimitive(s.cliffSignal))
                     }
                     putJsonObject(Capabilities.CONSUMABLES) {

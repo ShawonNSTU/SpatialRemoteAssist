@@ -22,8 +22,11 @@ import com.spatialremoteassist.app.ui.HomeScreen
 import com.spatialremoteassist.app.ui.Palette
 import com.spatialremoteassist.app.ui.ReplayScreen
 import com.spatialremoteassist.app.ui.SessionDashboardScreen
+import com.spatialremoteassist.app.ui.ReportsScreen
+import com.spatialremoteassist.app.ui.ReceivedReportDialog
+import androidx.compose.runtime.collectAsState
 
-enum class Screen { HOME, AR, REPLAY, DASHBOARD }
+enum class Screen { HOME, AR, REPLAY, DASHBOARD, REPORTS }
 
 class MainActivity : ComponentActivity() {
     private val vm: AssistViewModel by viewModels()
@@ -41,6 +44,16 @@ class MainActivity : ComponentActivity() {
                         Screen.AR -> ArDiagnosisScreen(vm, onBack = { screen = Screen.HOME })
                         Screen.REPLAY -> ReplayScreen(vm, onBack = { screen = Screen.HOME })
                         Screen.DASHBOARD -> SessionDashboardScreen(vm, onBack = { vm.leaveSession(); screen = Screen.HOME })
+                        Screen.REPORTS -> ReportsScreen(vm, onBack = { screen = Screen.HOME })
+                    }
+                    // Expert: the technician closed the session and shared the resolution note.
+                    val received by vm.receivedReport.collectAsState()
+                    received?.let { r ->
+                        ReceivedReportDialog(r) {
+                            vm.dismissReceivedReport()
+                            vm.leaveSession()
+                            screen = Screen.HOME
+                        }
                     }
                 }
             }

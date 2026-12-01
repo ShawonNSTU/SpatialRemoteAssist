@@ -50,7 +50,7 @@ enum class RobotError(val code: String, val title: String, val part: RobotPart?)
     CAMERA_BLOCKED("C31", "Navigation camera is blocked", RobotPart.NAV_CAMERA),
     SUCTION_LOW("C41", "Suction is low", RobotPart.FILTER),
     CLIFF_SENSOR_DIRTY("C51", "Cliff sensors are dirty", RobotPart.CLIFF_SENSORS),
-    ROBOT_STUCK("C61", "Robot is stuck", null);
+    ROBOT_STUCK("C61", "Robot is stuck", RobotPart.BUMPER);
 
     companion object {
         fun fromCode(code: String?): RobotError =
@@ -91,6 +91,7 @@ data class RobotSnapshot(
     val leftWheelCurrentRatio: Float,
     val rightWheelCurrentRatio: Float,
     val navCameraClear: Boolean,
+    val bumperPressed: Boolean = false,
     val cliffSensorSignalPercent: Int,
     val wear: List<PartWear>,
     val firmwareVersion: String,

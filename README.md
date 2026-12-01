@@ -10,15 +10,37 @@ The build makes two APKs from one code base:
 
 | App | For | Does |
 | --- | --- | --- |
-| **AR Care** (`app-owner-debug.apk`) | The robot owner's phone (and optionally a tablet) | Connects to the robot, AR diagnosis, guided fix, stuck-spot replay, sound check. Starts a help session and streams its AR view to the expert. A tablet can join as a large **guide screen**. |
-| **AR Care Expert** (`app-expert-debug.apk`) | The Samsung expert's tablet | Joins with the 6-digit code. Sees the owner's live AR video with the same labels, the robot's live data and the AI likely causes. Taps the robot in the video to mark a spot, which appears in the owner's AR. Runs self-tests, firmware updates and more on the owner's robot. |
+| **BSG XR Assist** (`app-owner-debug.apk`) | The hotel technician's phone | Pick the robot's simulated issue, AR diagnosis, guided fix, **Request Expert Assistance**, live AR video to the expert, and the end-of-session resolution note. A tablet can join as a large guide screen. |
+| **BSG XR Expert** (`app-expert-debug.apk`) | The remote expert's tablet | Joins with the 6-digit code. Watches the technician's live AR video and talks to them. Draws circles, arrows and freehand lines that are pinned in the technician's room. Runs checks on the robot and receives the resolution note. |
 
 Both can be installed side by side on one device.
+
+## The hotel story (the demo)
+
+A hotel robot vacuum stops while cleaning. The technician shares live AR video with a remote expert. The expert spots an object in the robot's path, circles it on the video, and guides the technician to clear it and restart the robot.
+
+| Step | Technician (BSG XR Assist) | Expert (BSG XR Expert) |
+| --- | --- | --- |
+| 1 | Pick the simulated issue **"Stopped: object in its path"** (the default) | |
+| 2 | **Diagnose in AR**, then tap the floor where the robot is. The POWERbot appears with a live status tag above it, its front bumper pulsing red and its planned path glowing red on the floor | |
+| 3 | **Request Expert Assistance**. The screen shows a code, e.g. `Code 482913 · 192.168.1.23` | Enter the code and tap **Join session**. Live AR video and voice start (mics start muted; tap to talk) |
+| 4 | Hold the phone toward the area in front of the robot | Pick **Circle** and drag from the object outwards. Use **Arrow** or **Pen** to show the steps |
+| 5 | The circle appears **pinned to the real floor** with a bobbing marker above it. It stays in place as the phone moves | The pinned circle appears in the video too |
+| 6 | **Start guided fix**: inspect the area, then remove the object | Watches; **Undo** or **Clear** drawings |
+| 7 | **Restart the robot**. The robot clears its error, the path turns green and the 3D robot **drives its route** | Sees the robot drive off in the live video |
+| 8 | **End session**. The resolution note is written automatically from the session (timeline, cause, outcome, AR snapshot). Add a line, then **Save** or **Save & share** | Receives the saved note |
+
+Saved notes are under **Service reports** on the technician's home screen.
+
+**Tip for a convincing demo:** put a real cable or sock on the floor about 40–50 cm from where you'll place the robot, and place the robot so the object lies on its red path, between the robot and you. The robot faces the camera when placed.
 
 ## What's in the POC
 
 | Feature | Where |
 | --- | --- |
+| Expert drawings pinned in the room: each point of a circle, arrow or pen line is cast from the camera pose of the exact video frame the expert saw, onto the robot's top or the floor. Drawn as glowing bands with a bobbing marker; included in the video | `core/.../ar/Sketching.kt`, `app/.../ar/ArRenderer.kt` |
+| Planned path and restart: the robot's route glows on the floor (red when blocked); after the approved restart the 3D robot drives it | `core/.../ar/RobotPath.kt` |
+| Auto resolution note: timeline of the session, cause and outcome, plus an AR snapshot; saved, shared via the share sheet, and sent to the expert | `core/.../session/Reports.kt`, `app/.../report` |
 | AR diagnosis: a 3D Samsung POWERbot is placed on the real floor with a soft shadow and lighting that follows the room. Parts are labelled, the faulty one pulses red, and faults underneath are shown too | `app/.../ar`, `ui/ArDiagnosisScreen.kt` |
 | Guided fix: step-by-step repair with AR cues; the 3D robot turns over when the owner flips it; finishes with a self-test run on the robot; after two failed tests it offers an expert | `core/.../guide/GuidedFix.kt` |
 | Live AR video to the expert: WebRTC video of the rendered AR view plus voice (starts muted). The AR labels go over a data channel and are drawn on the expert's video. Expert taps become marks on the robot | `app/.../call/LiveCall.kt`, `ui/LiveVideoPanel.kt` |
@@ -65,15 +87,7 @@ The demo starts with the robot stopped on **Error C12, main brush jammed**, as i
 
 ## Running the demo (only the two APKs, no computer)
 
-Install **AR Care** on an ARCore phone and **AR Care Expert** on a tablet. Put both on the same Wi-Fi. If the venue's Wi-Fi blocks devices from seeing each other, turn on the phone's hotspot and connect the tablet to it.
-
-1. **Phone (AR Care):** tap **Diagnose in AR**, move the phone over the floor, then tap the floor. The POWERbot appears with the main brush flagged red ("underneath").
-2. **Start guided fix:** the model turns over, the brush is highlighted at each step, and **Run test** spins the brush on the robot until it passes.
-3. **Live help:** tap **Talk to a Samsung expert**. The AR screen shows a code and the phone's address, e.g. `Code 482913 · 192.168.1.23`.
-4. **Tablet (AR Care Expert):** enter the code and tap **Join session**. Within a few seconds the tablet shows the phone's live AR view with the same labels, plus the robot data and AI causes.
-5. **Expert actions:** pick **Hair here** and tap the robot in the video; the mark appears on the phone in AR. Try **Run self-test** or **Push firmware update**; the phone runs them on the robot.
-6. **Voice:** mics start muted, because two devices on speaker in the same room would howl. Tap **Mic off · tap to talk** on one device when needed.
-7. **Optional:** a second tablet with AR Care can join as **Use this tablet as the guide screen** to show the current step in large text.
+Install **BSG XR Assist** on an ARCore phone and **BSG XR Expert** on a tablet, and put both on the same Wi-Fi. If the venue Wi-Fi blocks devices from seeing each other, turn on the phone's hotspot and connect the tablet to it. Then follow the hotel story above.
 
 If the tablet can't find the session, tap **Can't find the session? Enter its address** and type the address the phone shows.
 
@@ -99,7 +113,7 @@ Host the relay (`./gradlew :relay:run`, or deploy it to any server on port 8080)
 ./gradlew test :app:lintOwnerDebug :app:lintExpertDebug
 ```
 
-- **core (24 tests):** the virtual robot's REST shapes and behaviour, diagnosis for every fault, the sound classifier, a full guided fix on the virtual robot, the escalate-to-expert path, AR projection and flip maths, turning a tap on the video into a spot on the robot, stuck-spot clustering, and the session protocol.
+- **core (32 tests):** the hotel story (obstacle diagnosis, clear-and-restart, restart refused while blocked, choosing scenarios, circles and arrows pinned to the floor and robot, sharing and undoing drawings, the resolution note); the virtual robot's REST shapes and behaviour, diagnosis for every fault, the sound classifier, a full guided fix on the virtual robot, the escalate-to-expert path, AR projection and flip maths, turning a tap on the video into a spot on the robot, stuck-spot clustering, and the session protocol.
 - **relay (3 tests):** rooms, broadcast, the relay overriding a spoofed sender, state sync for late joiners, and rejecting connections that don't join first.
 - **app (6 tests, run for both apps):** the real-mode SmartThings transport against a mock server; phone, tablet and expert linked through the session hosted inside the owner app; unknown codes refused; video-call signals delivered only to the addressed device; the cloud relay path; the AR flip display; and the POWERbot model's dimensions.
 

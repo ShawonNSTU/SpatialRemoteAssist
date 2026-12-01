@@ -32,13 +32,13 @@ android {
     productFlavors {
         create("owner") {
             dimension = "role"
-            resValue("string", "app_name", "AR Care")
+            resValue("string", "app_name", "BSG XR Assist")
             buildConfigField("boolean", "IS_EXPERT", "false")
         }
         create("expert") {
             dimension = "role"
             applicationIdSuffix = ".expert"
-            resValue("string", "app_name", "AR Care Expert")
+            resValue("string", "app_name", "BSG XR Expert")
             buildConfigField("boolean", "IS_EXPERT", "true")
         }
     }

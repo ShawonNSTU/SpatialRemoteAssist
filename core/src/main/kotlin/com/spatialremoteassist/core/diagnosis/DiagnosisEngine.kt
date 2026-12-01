@@ -12,6 +12,7 @@ import kotlin.math.roundToInt
 
 /** Root causes the engine can identify, each with the part to highlight and the repair procedure. */
 enum class FaultCause(val title: String, val part: RobotPart, val procedureId: String?, val fixMinutes: Int) {
+    OBSTACLE_IN_PATH("Object blocking the robot's path", RobotPart.BUMPER, "clear-obstruction", 2),
     BRUSH_TANGLE("Hair tangle on main brush", RobotPart.MAIN_BRUSH, "clean-main-brush", 4),
     CASTER_BLOCKED("Caster wheel blocked", RobotPart.CASTER_WHEEL, "clean-caster-wheel", 3),
     BRUSH_MOTOR_WEAR("Brush motor wear", RobotPart.MAIN_BRUSH, null, 0),
@@ -63,6 +64,7 @@ class DiagnosisEngine {
         val primary = causes.firstOrNull()?.takeIf { it.probability >= 0.5f }
         val headline = when {
             primary != null -> when (primary.cause) {
+                FaultCause.OBSTACLE_IN_PATH -> "Robot stopped: something is in its path"
                 FaultCause.BRUSH_TANGLE -> "Main brush is jammed"
                 FaultCause.CASTER_BLOCKED -> "Caster wheel is blocked"
                 FaultCause.BRUSH_MOTOR_WEAR -> "Brush motor is wearing out"
@@ -91,6 +93,12 @@ class DiagnosisEngine {
         val brush = s.brushCurrentRatio
         val wheel = maxOf(s.leftWheelCurrentRatio, s.rightWheelCurrentRatio)
         when (cause) {
+            FaultCause.OBSTACLE_IN_PATH -> {
+                score = -3f
+                if (s.error == RobotError.ROBOT_STUCK) { score += 2.5f; evidence += "Error ${s.error.code}: ${s.error.title}" }
+                if (s.bumperPressed) { score += 2.5f; evidence.add(0, "Front bumper is pressed against something") }
+                if (wheel > 1.4f && s.bumperPressed) { score += 0.5f; evidence += "Both wheels straining (${fmt(wheel)}× normal)" }
+            }
             FaultCause.BRUSH_TANGLE -> {
                 score = -2.5f
                 if (s.error == RobotError.BRUSH_JAMMED) { score += 2.0f; evidence += "Error ${s.error.code}: ${s.error.title}" }
@@ -112,7 +120,8 @@ class DiagnosisEngine {
             FaultCause.WHEEL_HAIR -> {
                 score = -3f
                 if (s.error == RobotError.WHEEL_STUCK) { score += 2.5f; evidence += "Error ${s.error.code}: ${s.error.title}" }
-                if (wheel > 1.3f) { score += 2f * (wheel - 1f); evidence.add(0, "Wheel motor current ${fmt(wheel)}× normal") }
+                // Both wheels straining against a pressed bumper is an obstacle, not hair on one wheel.
+                if (wheel > 1.3f && !s.bumperPressed) { score += 2f * (wheel - 1f); evidence.add(0, "Wheel motor current ${fmt(wheel)}× normal") }
             }
             FaultCause.CAMERA_OBSTRUCTED -> {
                 score = -3f

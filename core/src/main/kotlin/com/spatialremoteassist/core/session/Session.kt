@@ -15,9 +15,9 @@ import kotlinx.serialization.json.Json
  * tablet is the large guide screen, and the expert helps from their own tablet.
  */
 enum class Role(val displayName: String) {
-    OWNER_PHONE("Owner · phone"),
-    OWNER_TABLET("Owner · tablet"),
-    EXPERT("Samsung expert"),
+    OWNER_PHONE("Technician · phone"),
+    OWNER_TABLET("Technician · tablet"),
+    EXPERT("Remote expert"),
 }
 
 @Serializable
@@ -39,6 +39,42 @@ data class Annotation(
 )
 
 enum class ExpertAction { RUN_SELF_TEST, CLEAR_ERROR, INSTALL_FIRMWARE, OFFER_REPLACEMENT_PART }
+
+enum class SketchKind { CIRCLE, ARROW, FREEHAND }
+
+@Serializable
+data class ScreenPt(val u: Float, val v: Float)
+
+/**
+ * A drawing pinned in the room. Points are in the robot's floor-anchor frame (metres, +Y up,
+ * origin where the robot was placed), so the drawing stays on the floor or on the robot's top
+ * however the phone moves. For an arrow, the points are its tail and tip.
+ */
+@Serializable
+data class Sketch(
+    val id: String,
+    val authorId: String,
+    val kind: SketchKind,
+    val points: List<Vec3>,
+    val colorArgb: Long,
+)
+
+/** End-of-session record the technician saves and shares (step 8 of the demo). */
+@Serializable
+data class ServiceReport(
+    val id: String,
+    val startedAtMs: Long,
+    val endedAtMs: Long,
+    val robot: String,
+    val location: String,
+    val issue: String,
+    val cause: String,
+    val actions: List<String>,
+    val outcome: String,
+    val expert: String?,
+    val note: String,
+    val resolved: Boolean,
+)
 
 @Serializable
 sealed interface SessionMessage {
@@ -83,6 +119,26 @@ sealed interface SessionMessage {
     @Serializable @SerialName("chat")
     data class Chat(val text: String) : SessionMessage
 
+    /** Expert drew on the live video; the owner's phone pins it in the room and shares a [SketchPlaced]. */
+    @Serializable @SerialName("sketchRequest")
+    data class SketchRequest(
+        val id: String,
+        val kind: SketchKind,
+        val points: List<ScreenPt>,
+        /** The video frame the expert was looking at, so the phone uses that moment's camera pose. */
+        val frameId: Long,
+        val colorArgb: Long,
+    ) : SessionMessage
+
+    @Serializable @SerialName("sketch")
+    data class SketchPlaced(val sketch: Sketch) : SessionMessage
+
+    @Serializable @SerialName("removeSketch")
+    data class RemoveSketch(val id: String) : SessionMessage
+
+    @Serializable @SerialName("report")
+    data class ReportShared(val report: ServiceReport) : SessionMessage
+
     /**
      * Expert tapped the live video at (u, v), 0..1 from the top-left. The owner's phone
      * turns that into a spot on the robot and shares it as an [Annotate].
@@ -123,6 +179,8 @@ data class SessionState(
     val telemetry: RobotSnapshot? = null,
     val chat: List<ChatLine> = emptyList(),
     val lastResult: SessionMessage.ActionResult? = null,
+    val sketches: List<Sketch> = emptyList(),
+    val report: ServiceReport? = null,
 ) {
     fun apply(e: Envelope): SessionState = when (val m = e.message) {
         is SessionMessage.Join -> copy(participants = participants.filterNot { it.id == m.participant.id } + m.participant)
@@ -130,7 +188,11 @@ data class SessionState(
         is SessionMessage.Sync -> m.state
         is SessionMessage.Annotate -> copy(annotations = annotations.filterNot { it.id == m.annotation.id } + m.annotation)
         is SessionMessage.RemoveAnnotation -> copy(annotations = annotations.filterNot { it.id == m.id })
-        SessionMessage.ClearAnnotations -> copy(annotations = emptyList())
+        SessionMessage.ClearAnnotations -> copy(annotations = emptyList(), sketches = emptyList())
+        is SessionMessage.SketchPlaced -> copy(sketches = (sketches.filterNot { it.id == m.sketch.id } + m.sketch).takeLast(40))
+        is SessionMessage.RemoveSketch -> copy(sketches = sketches.filterNot { it.id == m.id })
+        is SessionMessage.ReportShared -> copy(report = m.report)
+        is SessionMessage.SketchRequest -> this
         is SessionMessage.RobotPlaced -> copy(robotOrientation = m.orientation)
         is SessionMessage.StepSync -> copy(step = StepInfo(m.procedureId, m.stepIndex, m.status))
         is SessionMessage.DiagnosisShared -> copy(diagnosis = m.diagnosis)
@@ -156,7 +218,12 @@ data class OverlayLabel(val x: Float, val y: Float, val text: String, val colorA
 
 /** What the owner's AR view shows on top of the camera, sent to the expert alongside the video. */
 @Serializable
-data class OverlayPacket(val status: String? = null, val labels: List<OverlayLabel> = emptyList()) {
+data class OverlayPacket(
+    val status: String? = null,
+    val labels: List<OverlayLabel> = emptyList(),
+    /** Id of the newest video frame when this was sent; drawings refer back to it. */
+    val frameId: Long = 0,
+) {
     fun encode(): String = SessionCodec.json.encodeToString(serializer(), this)
 
     companion object {

@@ -33,6 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.size
+import com.spatialremoteassist.core.session.SketchKind
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,6 +66,8 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
     val wide = LocalConfiguration.current.screenWidthDp >= 840
     var markLabel by remember { mutableStateOf("Check here") }
     var showRobotView by remember { mutableStateOf(false) }
+    var tool by remember { mutableStateOf(DrawTool.CIRCLE) }
+    var penColor by remember { mutableStateOf(PenColors.first()) }
     val call by vm.call.collectAsState()
 
     val s = session
@@ -76,15 +82,33 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
                 val connected = s?.connection == Connection.CONNECTED
                 Pill(if (connected) "Live · ${s?.code}" else "Connecting · ${s?.code ?: "…"}", if (connected) Palette.Fault else Palette.Warn, Palette.FaultBg)
                 Text(
-                    if (isExpert) "Remote session with the owner" else "Guide screen",
+                    if (isExpert) "Remote session with the technician" else "Guide screen",
                     color = Palette.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
                 )
             }
             error?.let { Text(it, color = Palette.FaultSoft, fontSize = 13.sp) }
             val liveCall = call
+            if (liveCall != null && !showRobotView) DrawToolbar(
+                tool = tool, onTool = { tool = it },
+                color = penColor, onColor = { penColor = it },
+                markLabel = markLabel, onMarkLabel = { markLabel = it },
+                onUndo = vm::undoSketch, onClear = vm::clearAnnotations,
+            )
             Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(Color(0xFF2B3138))) {
                 if (liveCall != null && !showRobotView) {
-                    LiveVideoPanel(liveCall, onTap = { u, v -> vm.requestMark(u, v, markLabel) }, modifier = Modifier.fillMaxSize())
+                    LiveVideoPanel(
+                        liveCall, tool, penColor,
+                        onTag = { u, v -> vm.requestMark(u, v, markLabel) },
+                        onSketch = { t, pts ->
+                            val kind = when (t) {
+                                DrawTool.CIRCLE -> SketchKind.CIRCLE
+                                DrawTool.ARROW -> SketchKind.ARROW
+                                else -> SketchKind.FREEHAND
+                            }
+                            vm.requestSketch(kind, pts, penColor.toArgb().toLong() and 0xFFFFFFFFL)
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 } else RobotSchematic(
                     orientation = orientation,
                     parts = diagnosis?.parts.orEmpty(),
@@ -103,9 +127,9 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         if (orientation == RobotOrientation.UPRIGHT) "Robot upright · top view" else "Robot turned over · underside view",
                         Palette.Accent,
                     )
-                    Text("Tap the robot to mark a spot on the owner's AR view", color = Palette.Muted, fontSize = 12.sp)
+                    Text("Tap the robot to mark a spot on the technician's AR view", color = Palette.Muted, fontSize = 12.sp)
                 }
-                Row(
+                if (liveCall == null || showRobotView) Row(
                     Modifier.align(Alignment.BottomStart).padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -129,7 +153,7 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
             }
             SectionCard("Live device data") {
                 val t = snapshot
-                if (t == null) Text("Waiting for the owner's robot…", color = Palette.Muted, fontSize = 14.sp)
+                if (t == null) Text("Waiting for the technician's robot…", color = Palette.Muted, fontSize = 14.sp)
                 else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatTile("Error", t.error.code.ifBlank { "None" },
@@ -157,7 +181,7 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
             }
             state?.step?.let { step ->
                 val procedure = RepairProcedures.byId(step.procedureId)
-                SectionCard("Owner's progress") {
+                SectionCard("Technician's progress") {
                     if (procedure != null) {
                         val current = procedure.steps.getOrNull(step.stepIndex)
                         Text("${procedure.title} · step ${step.stepIndex + 1} of ${procedure.steps.size}", color = Palette.Muted, fontSize = 13.sp)
@@ -202,5 +226,36 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
             left(Modifier.fillMaxWidth().height(460.dp))
             right(Modifier.fillMaxWidth().weight(1f))
         }
+    }
+}
+
+val PenColors = listOf(Color(0xFFFF4D4D), Color(0xFFFFC46B), Color(0xFF5EE0D3))
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun DrawToolbar(
+    tool: DrawTool, onTool: (DrawTool) -> Unit,
+    color: Color, onColor: (Color) -> Unit,
+    markLabel: String, onMarkLabel: (String) -> Unit,
+    onUndo: () -> Unit, onClear: () -> Unit,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        DrawTool.entries.forEach { t -> FilterChip(selected = tool == t, onClick = { onTool(t) }, label = { Text(t.label) }) }
+        PenColors.forEach { c ->
+            androidx.compose.material3.IconButton(onClick = { onColor(c) }, modifier = Modifier.size(40.dp)) {
+                Box(
+                    Modifier.size(if (c == color) 26.dp else 20.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c)
+                        .then(if (c == color) Modifier.border(2.dp, Color.White, androidx.compose.foundation.shape.CircleShape) else Modifier),
+                )
+            }
+        }
+        if (tool == DrawTool.TAG) listOf("Check here", "Hair here", "Remove this").forEach { label ->
+            FilterChip(selected = markLabel == label, onClick = { onMarkLabel(label) }, label = { Text(label) })
+        }
+        TextButton(onClick = onUndo) { Text("Undo") }
+        TextButton(onClick = onClear) { Text("Clear") }
     }
 }

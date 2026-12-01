@@ -13,9 +13,10 @@ import kotlinx.serialization.Serializable
 enum class RobotOrientation { UPRIGHT, FLIPPED }
 
 /** Animation the AR view plays on the highlighted part. */
-enum class ArCue { NONE, FLIP_ROBOT, PRESS_LATCH, PULL_OUT, CUT_HAIR, WIPE, PUSH_IN }
+enum class ArCue { NONE, FLIP_ROBOT, PRESS_LATCH, PULL_OUT, CUT_HAIR, WIPE, PUSH_IN, INSPECT_AREA, REMOVE_OBJECT, RESTART }
 
-enum class Verification { USER_CONFIRM, DEVICE_SELF_TEST }
+/** How a step is confirmed: by the owner, by a self-test on the robot, or by the robot cleaning again. */
+enum class Verification { USER_CONFIRM, DEVICE_SELF_TEST, DEVICE_RESTART }
 
 /** What the owner physically does in a step. */
 enum class OwnerAction { NONE, SERVICE_PART, REPLACE_PART }
@@ -52,6 +53,27 @@ object RepairProcedures {
     )
 
     val all: List<RepairProcedure> = listOf(
+        RepairProcedure(
+            "clear-obstruction", "Clear the obstruction",
+            listOf(
+                RepairStep(
+                    "Inspect the marked area",
+                    "Point the camera at the area in front of the robot. The expert will circle anything in its path.",
+                    RobotPart.BUMPER, RobotOrientation.UPRIGHT, ArCue.INSPECT_AREA,
+                ),
+                RepairStep(
+                    "Remove the obstruction",
+                    "When it's safe, pick up the object the expert marked (a cable, sock or bag strap) and check the bumper moves freely.",
+                    RobotPart.BUMPER, RobotOrientation.UPRIGHT, ArCue.REMOVE_OBJECT,
+                    ownerAction = OwnerAction.SERVICE_PART,
+                ),
+                RepairStep(
+                    "Restart the robot",
+                    "Approved restart: the robot clears the error and carries on along its path. Keep the camera on it.",
+                    RobotPart.BUMPER, RobotOrientation.UPRIGHT, ArCue.RESTART, Verification.DEVICE_RESTART,
+                ),
+            ),
+        ),
         RepairProcedure(
             "clean-main-brush", "Clean the main brush",
             listOf(
@@ -221,6 +243,7 @@ class GuidedFixSession(
         when (step.verification) {
             Verification.USER_CONFIRM -> advance()
             Verification.DEVICE_SELF_TEST -> verifyWithDevice(step)
+            Verification.DEVICE_RESTART -> verifyRestart()
         }
     }
 
@@ -250,6 +273,26 @@ class GuidedFixSession(
             return
         }
         fail("The robot didn't report a result in time.")
+    }
+
+    /** Starts the robot and waits until it reports it is cleaning again. */
+    private suspend fun verifyRestart() {
+        _state.update { it.copy(status = FixStatus.VERIFYING, message = "Restarting the robot…") }
+        val started = clock()
+        val sent = runCatching { gateway.send(RobotCommand.StartCleaning) }.getOrNull()
+        if (sent?.accepted != true) {
+            fail("The robot didn't restart. Something may still be blocking it.")
+            return
+        }
+        while (clock() - started < timeoutMs) {
+            delay(pollMs)
+            val s = runCatching { gateway.fetchSnapshot() }.getOrNull() ?: continue
+            if (s.state == com.spatialremoteassist.core.model.OperatingState.CLEANING && s.error == com.spatialremoteassist.core.model.RobotError.NONE) {
+                _state.update { it.copy(status = FixStatus.DONE, message = "The robot is cleaning again.") }
+                return
+            }
+        }
+        fail("The robot didn't report cleaning in time.")
     }
 
     private fun fail(message: String) = _state.update {

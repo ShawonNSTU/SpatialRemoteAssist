@@ -8,6 +8,14 @@ import com.spatialremoteassist.app.call.CallState
 import com.spatialremoteassist.app.call.LiveCall
 import com.spatialremoteassist.core.ar.ArMath
 import com.spatialremoteassist.core.session.Envelope
+import com.spatialremoteassist.core.session.ReportWriter
+import com.spatialremoteassist.core.session.ScreenPt
+import com.spatialremoteassist.core.session.ServiceReport
+import com.spatialremoteassist.core.session.SessionEvent
+import com.spatialremoteassist.core.session.Sketch
+import com.spatialremoteassist.core.session.SketchKind
+import com.spatialremoteassist.core.virtual.VirtualFault
+import com.spatialremoteassist.app.report.ReportStore
 import com.spatialremoteassist.core.session.RtcKind
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -155,8 +163,22 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
                 .collect { d -> if (_role.value != Role.EXPERT) _session.value?.send(SessionMessage.DiagnosisShared(d)) }
         }
         viewModelScope.launch {
+            var last: GuidedFixState? = null
             fix.filterNotNull().distinctUntilChanged { a, b -> a.stepIndex == b.stepIndex && a.status == b.status && a.procedure.id == b.procedure.id }
-                .collect { f -> _session.value?.send(SessionMessage.StepSync(f.procedure.id, f.stepIndex, f.status)) }
+                .collect { f ->
+                    _session.value?.send(SessionMessage.StepSync(f.procedure.id, f.stepIndex, f.status))
+                    val prev = last
+                    if (prev != null && prev.procedure.id == f.procedure.id) {
+                        if (f.stepIndex > prev.stepIndex) log("Done: ${prev.step.title.lowercase().replaceFirstChar { it.uppercase() }}")
+                        if (f.status == FixStatus.DONE && prev.status != FixStatus.DONE) {
+                            log("Done: ${f.step.title.lowercase().replaceFirstChar { it.uppercase() }}")
+                            if (f.step.verification == com.spatialremoteassist.core.guide.Verification.DEVICE_RESTART) log("Robot restarted and is cleaning normally")
+                            else log("${f.procedure.title}: robot check passed")
+                        }
+                        if (f.status == FixStatus.RETRY && prev.status != FixStatus.RETRY) log("Check failed: ${f.message ?: ""}")
+                    }
+                    last = f
+                }
         }
         viewModelScope.launch {
             orientation.collect { o -> if (_role.value == Role.OWNER_PHONE) _session.value?.send(SessionMessage.RobotPlaced(o)) }
@@ -224,6 +246,14 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     /** Owner: start a new session ([code] null) or join one as the guide screen. */
     fun startOwnerSession(asTablet: Boolean, code: String?, manualAddress: String? = null) {
         _role.value = if (asTablet) Role.OWNER_TABLET else Role.OWNER_PHONE
+        if (!asTablet && code == null) {
+            sessionStartMs = System.currentTimeMillis()
+            snapshot.value?.let { s ->
+                issueAtStart = if (s.error.code.isBlank()) "Checked on request" else "Robot stopped while cleaning (Error ${s.error.code}: ${s.error.title})"
+            }
+            causeAtStart = diagnosis.value?.primary?.cause?.title
+            log("Expert assistance requested")
+        }
         open(Participant(UUID.randomUUID().toString(), _role.value, "Owner")) {
             if (code == null) graph.hostSession() else graph.locateSession(code, manualAddress)
         }
@@ -296,9 +326,17 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
             is SessionMessage.Sync -> if (_role.value == Role.OWNER_PHONE) {
                 m.state.participants.firstOrNull { it.role == Role.EXPERT }?.let { callExpert(it.id) }
             }
-            is SessionMessage.Join -> if (_role.value == Role.OWNER_PHONE && m.participant.role == Role.EXPERT) callExpert(m.participant.id)
+            is SessionMessage.Join -> if (_role.value == Role.OWNER_PHONE && m.participant.role == Role.EXPERT) {
+                log("Expert ${m.participant.name} joined and viewed the live AR video")
+                callExpert(m.participant.id)
+            }
             is SessionMessage.Leave -> if (_call.value?.remoteId == m.participantId) endCall(notify = false)
             is SessionMessage.MarkRequest -> if (_role.value == Role.OWNER_PHONE) _markRequests.tryEmit(m)
+            is SessionMessage.SketchRequest -> if (_role.value == Role.OWNER_PHONE) {
+                sketchAuthors[m.id] = e.from
+                _sketchRequests.tryEmit(m)
+            }
+            is SessionMessage.ReportShared -> if (_role.value == Role.EXPERT) _receivedReport.value = m.report
             is SessionMessage.RtcSignal -> if (m.to == client.me.id) {
                 when {
                     m.kind == RtcKind.HANGUP -> if (_call.value?.remoteId == e.from) endCall(notify = false)
@@ -339,8 +377,122 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Owner's AR view found the robot spot under an expert's tap. */
     fun markOnRobot(point: Vec3, label: String) {
-        annotate(point, ArMath.nearestPart(point, orientation.value), label)
+        val part = ArMath.nearestPart(point, orientation.value)
+        annotate(point, part, label)
+        log("Expert marked \"$label\"${part?.let { " on the ${it.displayName.lowercase()}" } ?: ""}")
     }
+
+    // ---- expert drawings ----
+
+    private val sketchAuthors = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val _sketchRequests = MutableSharedFlow<SessionMessage.SketchRequest>(extraBufferCapacity = 16)
+    /** Expert drawings on the video, for the AR view to pin in the room. */
+    val sketchRequests: SharedFlow<SessionMessage.SketchRequest> = _sketchRequests.asSharedFlow()
+
+    /** Expert: send a drawing made on the live video (points 0..1 in the video frame). */
+    fun requestSketch(kind: SketchKind, points: List<ScreenPt>, colorArgb: Long) {
+        val frameId = _call.value?.overlay?.value?.frameId ?: 0L
+        _session.value?.send(SessionMessage.SketchRequest(UUID.randomUUID().toString(), kind, points, frameId, colorArgb))
+    }
+
+    /** Owner's AR view pinned a drawing in the room: share it so every device has it. */
+    fun placeSketch(sketch: Sketch) {
+        val author = sketchAuthors.remove(sketch.id) ?: ""
+        _session.value?.send(SessionMessage.SketchPlaced(sketch.copy(authorId = author)))
+        val where = if (sketch.points.all { it.y < 0.02f }) "on the floor near the robot" else "on the robot"
+        val what = when (sketch.kind) {
+            SketchKind.CIRCLE -> "circled an area"
+            SketchKind.ARROW -> "drew an arrow"
+            SketchKind.FREEHAND -> "drew a mark"
+        }
+        log("Expert $what $where")
+    }
+
+    /** Expert: remove their most recent drawing. */
+    fun undoSketch() {
+        val client = _session.value ?: return
+        client.state.value.sketches.lastOrNull()?.let { client.send(SessionMessage.RemoveSketch(it.id)) }
+    }
+
+    // ---- the simulated issue (step 1 of the demo) ----
+
+    private val _scenario = MutableStateFlow(graph.virtualRobot?.fault ?: VirtualFault.NONE)
+    val scenario: StateFlow<VirtualFault> = _scenario.asStateFlow()
+    private val _driveReset = MutableStateFlow(0)
+    /** Bumps when a new scenario starts, so the AR robot goes back to its start. */
+    val driveReset: StateFlow<Int> = _driveReset.asStateFlow()
+    val canPickScenario: Boolean get() = graph.virtualRobot != null
+
+    fun selectScenario(fault: VirtualFault) {
+        val robot = graph.virtualRobot ?: return
+        robot.reset(fault)
+        _scenario.value = fault
+        _fix.value = null
+        _sound.value = SoundCheckUi.Idle
+        _driveReset.value++
+        events.clear()
+        viewModelScope.launch { runCatching { _ownSnapshot.value = graph.gateway.fetchSnapshot() } }
+    }
+
+    // ---- session timeline and resolution note (step 8) ----
+
+    private val events = java.util.Collections.synchronizedList(ArrayList<SessionEvent>())
+    private var sessionStartMs = 0L
+    private var issueAtStart: String? = null
+    private var causeAtStart: String? = null
+    private val reports = ReportStore(app)
+
+    private fun log(text: String) {
+        if (_role.value == Role.EXPERT) return
+        events += SessionEvent(System.currentTimeMillis(), text)
+    }
+
+    private val _reportDraft = MutableStateFlow<ServiceReport?>(null)
+    /** The note being reviewed at the end of a session. */
+    val reportDraft: StateFlow<ServiceReport?> = _reportDraft.asStateFlow()
+    private val _receivedReport = MutableStateFlow<ServiceReport?>(null)
+    /** Expert: the technician's saved note. */
+    val receivedReport: StateFlow<ServiceReport?> = _receivedReport.asStateFlow()
+    private val _savedReports = MutableStateFlow<List<ServiceReport>>(emptyList())
+    val savedReports: StateFlow<List<ServiceReport>> = _savedReports.asStateFlow()
+
+    fun refreshReports() { _savedReports.value = runCatching { reports.list() }.getOrDefault(emptyList()) }
+    fun shareIntent(r: ServiceReport) = reports.shareIntent(r)
+    fun snapshotFileFor(id: String) = reports.snapshotFile(id)
+
+    /** Technician: end the session and draft the resolution note from what happened. */
+    fun endSession(reportId: String) {
+        val snap = snapshot.value
+        val d = diagnosis.value
+        val resolved = snap != null && snap.error == com.spatialremoteassist.core.model.RobotError.NONE
+        val expert = _session.value?.state?.value?.participants?.firstOrNull { it.role == Role.EXPERT }?.name
+        if (resolved && events.none { it.text.startsWith("Robot restarted") }) log("Robot checked: operating normally")
+        _reportDraft.value = ReportWriter.draft(
+            id = reportId,
+            startedAtMs = if (sessionStartMs > 0) sessionStartMs else events.firstOrNull()?.atMs ?: System.currentTimeMillis(),
+            endedAtMs = System.currentTimeMillis(),
+            robot = snap?.label ?: "Robot vacuum",
+            location = snap?.room ?: "",
+            issue = issueAtStart ?: snap?.let { if (it.error.code.isBlank()) "Checked on request" else "Robot stopped while cleaning (Error ${it.error.code}: ${it.error.title})" } ?: "",
+            cause = causeAtStart ?: d?.primary?.cause?.title ?: "Not identified",
+            events = events.toList(),
+            resolved = resolved,
+            expert = expert,
+        )
+    }
+
+    fun saveReport(note: String) {
+        val r = _reportDraft.value?.copy(note = note.trim()) ?: return
+        runCatching { reports.save(r) }
+        _session.value?.send(SessionMessage.ReportShared(r))
+        _reportDraft.value = null
+        refreshReports()
+        _lastResult.value = "Resolution note saved"
+        viewModelScope.launch { delay(600); leaveSession(); events.clear(); sessionStartMs = 0; issueAtStart = null; causeAtStart = null }
+    }
+
+    fun cancelReport() { _reportDraft.value = null }
+    fun dismissReceivedReport() { _receivedReport.value = null }
 
     fun leaveSession() {
         endCall(notify = true)
@@ -375,6 +527,7 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
         val accepted = r?.accepted == true
         val text = if (accepted) ok else "Robot refused: ${r?.message ?: "no reply"}"
         _lastResult.value = "Expert: $text"
+        log("Expert ran on the robot: ${text.replaceFirstChar { it.lowercase() }}")
         client.send(SessionMessage.ActionResult(m.action, accepted, text))
     }
 

@@ -106,6 +106,33 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
         renderer.warnParts = if (focus != null) emptySet() else parts.filter { it.level == PartStatus.Level.WARN }.map { it.part }.toSet()
         renderer.marks = annotations.associate { it.id to it.point }
     }
+    val sketches = session?.state?.sketches.orEmpty()
+    val driveReset by vm.driveReset.collectAsState()
+    LaunchedEffect(renderer, sketches, snapshot?.state, snapshot?.error) {
+        renderer ?: return@LaunchedEffect
+        renderer.sketches = sketches
+        val s = snapshot
+        renderer.pathBlocked = s?.error == RobotError.ROBOT_STUCK
+        renderer.driving = s?.state == com.spatialremoteassist.core.model.OperatingState.CLEANING
+        renderer.showPath = s != null && (s.error == RobotError.ROBOT_STUCK || renderer.driving)
+    }
+    LaunchedEffect(renderer, driveReset) { renderer?.resetDrive() }
+    val reportDraft by vm.reportDraft.collectAsState()
+    var endingSession by remember { mutableStateOf(false) }
+    fun endSession() {
+        if (endingSession) return
+        endingSession = true
+        val id = java.util.UUID.randomUUID().toString()
+        val r = renderer
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finish = Runnable { if (finished.compareAndSet(false, true)) { vm.endSession(id); endingSession = false } }
+        if (r == null) finish.run()
+        else {
+            r.requestSnapshot(vm.snapshotFileFor(id)) { main.post(finish) }
+            main.postDelayed(finish, 2_500) // no frame coming (camera paused): end without a snapshot
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -115,8 +142,11 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                 Text(listOfNotNull(snapshot?.label, snapshot?.room).joinToString(" · "), color = Palette.Muted, fontSize = 12.sp)
             }
             val err = snapshot?.error
-            if (err != null && err != RobotError.NONE) Pill("Error ${err.code}", Palette.Fault, Palette.FaultBg)
-            else Box(Modifier.width(48.dp))
+            when {
+                session != null -> TextButton(onClick = { endSession() }, enabled = !endingSession) { Text("End session", color = Palette.FaultSoft) }
+                err != null && err != RobotError.NONE -> Pill("Error ${err.code}", Palette.Fault, Palette.FaultBg)
+                else -> Box(Modifier.width(48.dp))
+            }
         }
 
         Box(
@@ -135,7 +165,12 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     ArSurface(ar.session, renderer, Modifier.fillMaxSize())
                     val overlay by renderer.overlay.collectAsState()
                     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
-                    val packet = overlayLabels(overlay, parts, annotations, fix, vm.deviceMode == DeviceMode.VIRTUAL, overlaySize.width, overlaySize.height)
+                    val hud = snapshot?.let { s ->
+                        val stuck = s.error != RobotError.NONE
+                        val text = listOfNotNull(s.label, stateText(s.state), s.error.code.takeIf { it.isNotBlank() }, "${s.batteryPercent}%").joinToString(" · ")
+                        text to (if (stuck) Palette.Fault else Palette.Accent)
+                    }
+                    val packet = overlayLabels(overlay, parts, annotations, fix, vm.deviceMode == DeviceMode.VIRTUAL, overlaySize.width, overlaySize.height, hud)
                     ArOverlay(packet, onTap = renderer::onTap, onSize = { overlaySize = it })
                     LiveCallBridge(vm, renderer, packet)
                     if (overlay.tracking == TrackingUi.PLACED) {
@@ -174,6 +209,7 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
             else FixSheet(vm, f)
         }
     }
+    reportDraft?.let { ReportDialog(vm, it) }
 }
 
 @Composable
@@ -196,6 +232,7 @@ fun overlayLabels(
     isVirtual: Boolean,
     width: Int,
     height: Int,
+    hud: Pair<String, Color>? = null,
 ): OverlayPacket {
     val status = when (frame.tracking) {
         TrackingUi.INITIALIZING -> frame.hint ?: "Move your phone slowly to start tracking"
@@ -222,6 +259,11 @@ fun overlayLabels(
         val where = if (underneath) " (underneath)" else ""
         val text = if (isFocus) cueText(fix!!.step.cue, part) + where else "${part.displayName}$where · ${s.label}"
         labels += OverlayLabel(p.x / width, p.y / height, text, color.toArgb().toLong() and 0xFFFFFFFFL, isFocus || s.level == PartStatus.Level.FAULT)
+    }
+    // Live status tag floating above the robot.
+    val h = frame.hud
+    if (hud != null && h != null && h.visible && !frame.flipping) {
+        labels += OverlayLabel(h.x / width, h.y / height, hud.first, hud.second.toArgb().toLong() and 0xFFFFFFFFL, hud.second == Palette.Fault)
     }
     annotations.forEach { a ->
         val p = frame.marks[a.id] ?: return@forEach
@@ -285,6 +327,9 @@ private fun cueText(cue: ArCue, part: RobotPart) = when (cue) {
     ArCue.CUT_HAIR -> "Remove hair from ${part.displayName.lowercase()}"
     ArCue.WIPE -> "Wipe ${part.displayName.lowercase()}"
     ArCue.PUSH_IN -> "Push back in until it clicks"
+    ArCue.INSPECT_AREA -> "Inspect the area in front of the robot"
+    ArCue.REMOVE_OBJECT -> "Remove the object the expert marked"
+    ArCue.RESTART -> "Restarting: watch the robot move"
 }
 
 @Composable
@@ -332,7 +377,7 @@ private fun DiagnosisSheet(vm: AssistViewModel, d: Diagnosis?, sessionActive: Bo
             callMic.launch(Manifest.permission.RECORD_AUDIO)
             vm.startOwnerSession(asTablet = false, code = null)
         }, modifier = Modifier.fillMaxWidth()) {
-            Text("Talk to a Samsung expert", color = Palette.Muted)
+            Text("Request Expert Assistance", color = Palette.Accent, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -371,7 +416,7 @@ private fun FixSheet(vm: AssistViewModel, f: GuidedFixState) {
         PrimaryButton(label, vm::completeStep, Modifier.weight(2f), enabled = f.status != FixStatus.VERIFYING)
     }
     if (f.status == FixStatus.NEEDS_HELP) {
-        SecondaryButton("Get help from an expert", { vm.startOwnerSession(asTablet = false, code = null) }, Modifier.fillMaxWidth())
+        SecondaryButton("Request Expert Assistance", { vm.startOwnerSession(asTablet = false, code = null) }, Modifier.fillMaxWidth())
     }
     if (f.step.orientation == RobotOrientation.FLIPPED && f.step.cue != ArCue.FLIP_ROBOT) {
         Text("Tip: keep the robot on a towel so the top doesn't scratch.", color = Palette.Muted, fontSize = 12.sp)
@@ -389,16 +434,20 @@ private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: Ov
     DisposableEffect(renderer, call) {
         renderer.frameSink = call?.frameSink
         renderer.onMark = { point, label -> vm.markOnRobot(point, label) }
+        renderer.onSketch = { sketch -> vm.placeSketch(sketch) }
         onDispose { renderer.frameSink = null }
     }
     LaunchedEffect(call) {
         val c = call ?: return@LaunchedEffect
         while (true) {
-            c.sendOverlay(latest.value)
+            c.sendOverlay(latest.value.copy(frameId = renderer.latestFrameId))
             kotlinx.coroutines.delay(66)
         }
     }
     LaunchedEffect(renderer) {
         vm.markRequests.collect { m -> renderer.requestMark(m.u, m.v, m.label) }
+    }
+    LaunchedEffect(renderer) {
+        vm.sketchRequests.collect { r -> renderer.requestSketch(r) }
     }
 }

@@ -23,6 +23,8 @@ enum class VirtualFault(val error: RobotError, val part: RobotPart?) {
     CAMERA_BLOCKED(RobotError.CAMERA_BLOCKED, RobotPart.NAV_CAMERA),
     FILTER_CLOGGED(RobotError.SUCTION_LOW, RobotPart.FILTER),
     CLIFF_SENSOR_DIRTY(RobotError.CLIFF_SENSOR_DIRTY, RobotPart.CLIFF_SENSORS),
+    /** Something on the floor (a cable, a sock) stopped the robot; its bumper is pressed. */
+    OBSTACLE(RobotError.ROBOT_STUCK, RobotPart.BUMPER),
 }
 
 /** Immutable view of the simulator, used by the virtual SmartThings backend. */
@@ -36,6 +38,7 @@ data class VirtualRobotState(
     val leftWheelCurrent: Float,
     val rightWheelCurrent: Float,
     val navCameraClear: Boolean,
+    val bumperPressed: Boolean,
     val cliffSignal: Int,
     val wear: Map<RobotPart, Float>,
     val firmwareVersion: String,
@@ -49,7 +52,7 @@ data class VirtualRobotState(
 )
 
 /**
- * A simulated Jet Bot class robot vacuum.
+ * A simulated Samsung POWERbot robot vacuum.
  *
  * It behaves like the physical robot as far as the app can tell: telemetry drifts
  * with noise, the battery drains while cleaning and recharges on the dock, parts wear,
@@ -61,7 +64,7 @@ data class VirtualRobotState(
  * in the real world and need no call.
  */
 class VirtualRobotVacuum(
-    val fault: VirtualFault = VirtualFault.BRUSH_TANGLE,
+    fault: VirtualFault = VirtualFault.BRUSH_TANGLE,
     faultActiveAtStart: Boolean = true,
     seed: Long = 7L,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -69,11 +72,13 @@ class VirtualRobotVacuum(
     private val random = Random(seed)
     private val lock = Any()
 
-    private var state = if (faultActiveAtStart && fault != VirtualFault.NONE) OperatingState.ERROR else OperatingState.CHARGING
-    private var faultPresent = faultActiveAtStart && fault != VirtualFault.NONE
-    private var faultProgress = if (faultPresent) 1f else 0f
+    var fault: VirtualFault = fault
+        private set
+    private var state = OperatingState.CHARGING
+    private var faultPresent = false
+    private var faultProgress = 0f
     private var faultResolved = false
-    private var error = if (faultPresent) fault.error else RobotError.NONE
+    private var error = RobotError.NONE
     private var battery = 64f
     private var batteryHealth = 94
     private val wear = mutableMapOf(
@@ -93,10 +98,35 @@ class VirtualRobotVacuum(
     private val noGoZones = ArrayList<Triple<Float, Float, Float>>()
 
     init {
+        reset(fault, faultActiveAtStart)
+    }
+
+    /** Starts a fresh scenario: the demo's "select the robot's simulated issue". */
+    fun reset(fault: VirtualFault, faultActive: Boolean = true) = synchronized(lock) {
+        this.fault = fault
+        faultPresent = faultActive && fault != VirtualFault.NONE
+        faultProgress = if (faultPresent) 1f else 0f
+        faultResolved = false
+        error = if (faultPresent) fault.error else RobotError.NONE
+        state = if (faultPresent) OperatingState.ERROR else OperatingState.CHARGING
+        battery = 64f
+        wear.clear()
+        wear += mapOf(RobotPart.MAIN_BRUSH to 9f, RobotPart.FILTER to 18f, RobotPart.CLIFF_SENSORS to 80f)
+        firmwareVersion = "2026.10.2"
+        firmwareUpdateAvailable = true
+        selfTest = null
+        pendingSelfTest = null
+        busySecondsLeft = 0f
+        routeIndex = 0
+        routeT = 0f
+        path.clear(); path += SEED_PATH
+        noGoZones.clear()
+        stuckEvents.clear()
         val now = clock()
         SEED_STUCK.forEachIndexed { i, (x, y, cause) ->
             stuckEvents += StuckEvent(x, y, cause, now - (i + 1) * 9 * 3_600_000L)
         }
+        if (faultPresent && fault == VirtualFault.OBSTACLE) stuckEvents += StuckEvent(2.1f, 1.95f, StuckCause.CABLE, now - 4 * 60_000L)
     }
 
     fun snapshot(): VirtualRobotState = synchronized(lock) {
@@ -105,7 +135,11 @@ class VirtualRobotVacuum(
             fault == VirtualFault.BRUSH_TANGLE && faultPresent -> 1f + 1.4f * faultProgress
             else -> 1f
         } + noise()
-        val leftWheel = if (fault == VirtualFault.WHEEL_HAIR && faultPresent) 1f + 1.8f * faultProgress else 1f
+        val leftWheel = when {
+            fault == VirtualFault.WHEEL_HAIR && faultPresent -> 1f + 1.8f * faultProgress
+            fault == VirtualFault.OBSTACLE && faultPresent -> 1.6f
+            else -> 1f
+        }
         val suction = if (fault == VirtualFault.FILTER_CLOGGED && faultPresent) (100 - 45 * faultProgress).toInt() else
             (70 + (wear[RobotPart.FILTER] ?: 100f) / 100f * 30).toInt()
         val cliff = if (fault == VirtualFault.CLIFF_SENSOR_DIRTY && faultPresent) (100 - 65 * faultProgress).toInt() else 96
@@ -117,8 +151,9 @@ class VirtualRobotVacuum(
             suction = suction.coerceIn(0, 100),
             brushCurrent = brush,
             leftWheelCurrent = leftWheel + noise(),
-            rightWheelCurrent = 1f + noise(),
+            rightWheelCurrent = (if (fault == VirtualFault.OBSTACLE && faultPresent) 1.6f else 1f) + noise(),
             navCameraClear = !(fault == VirtualFault.CAMERA_BLOCKED && faultPresent && faultProgress > 0.5f),
+            bumperPressed = fault == VirtualFault.OBSTACLE && faultPresent,
             cliffSignal = cliff,
             wear = wear.toMap(),
             firmwareVersion = firmwareVersion,
@@ -181,7 +216,12 @@ class VirtualRobotVacuum(
     // ---- commands (called by the virtual SmartThings backend) ----
 
     fun startCleaning(): Boolean = synchronized(lock) {
-        if (state == OperatingState.ERROR || state == OperatingState.UPDATING || state == OperatingState.SELF_TEST) return false
+        if (state == OperatingState.UPDATING || state == OperatingState.SELF_TEST) return false
+        if (state == OperatingState.ERROR) {
+            // Pressing start after the cause is gone clears the error, as on the real robot.
+            if (faultPresent) return false
+            error = RobotError.NONE
+        }
         state = OperatingState.CLEANING
         true
     }
@@ -260,6 +300,7 @@ class VirtualRobotVacuum(
             when (fault) {
                 VirtualFault.BRUSH_TANGLE -> "Brush motor current 2.4x normal at 600 rpm"
                 VirtualFault.WHEEL_HAIR -> "Left wheel drags: current 2.8x normal"
+                VirtualFault.OBSTACLE -> "Bumper held in: something is pressing on the front"
                 VirtualFault.CAMERA_BLOCKED -> "Camera image blocked or blurred"
                 VirtualFault.FILTER_CLOGGED -> "Airflow 55% of rated"
                 VirtualFault.CLIFF_SENSOR_DIRTY -> "Cliff sensor signal 35%"

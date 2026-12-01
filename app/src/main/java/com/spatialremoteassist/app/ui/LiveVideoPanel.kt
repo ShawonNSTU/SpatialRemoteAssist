@@ -1,7 +1,13 @@
 package com.spatialremoteassist.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.graphics.Color
+import com.spatialremoteassist.core.session.ScreenPt
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,18 +33,32 @@ import com.spatialremoteassist.app.call.Rtc
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 
+enum class DrawTool(val label: String) { TAG("Tag"), CIRCLE("Circle"), ARROW("Arrow"), PEN("Pen") }
+
+private data class Stroke(val tool: DrawTool, val points: List<androidx.compose.ui.geometry.Offset>, val color: Color, val bornMs: Long)
+
 /**
- * The owner's AR view as the expert sees it: live video with the owner's AR labels drawn
- * on top. Tapping the robot in the video places a mark that appears on the owner's phone.
+ * The technician's AR view as the expert sees it: live video with the same AR labels on top.
+ * The expert draws on it: a circle (drag from the centre out), an arrow (drag from tail to tip),
+ * a freehand pen line, or taps a tag. The technician's phone pins each drawing in the room.
  */
 @Composable
-fun LiveVideoPanel(call: LiveCall, onTap: (u: Float, v: Float) -> Unit, modifier: Modifier = Modifier) {
+fun LiveVideoPanel(
+    call: LiveCall,
+    tool: DrawTool,
+    color: Color,
+    onTag: (u: Float, v: Float) -> Unit,
+    onSketch: (DrawTool, List<ScreenPt>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val track by call.remoteVideo.collectAsState()
     val overlay by call.overlay.collectAsState()
     val state by call.state.collectAsState()
     var frameSize by remember { mutableStateOf(IntSize.Zero) }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    var drawing by remember { mutableStateOf<Stroke?>(null) }
+    val ghosts = remember { mutableStateListOf<Stroke>() }
 
     val renderer = remember {
         SurfaceViewRenderer(context).apply {
@@ -59,33 +79,91 @@ fun LiveVideoPanel(call: LiveCall, onTap: (u: Float, v: Float) -> Unit, modifier
         t?.addSink(renderer)
         onDispose { runCatching { t?.removeSink(renderer) } }
     }
+    // Sent drawings stay as a faint guide until the pinned 3D version shows up in the video.
+    LaunchedEffect(ghosts.size) {
+        while (ghosts.isNotEmpty()) {
+            kotlinx.coroutines.delay(200)
+            val now = System.currentTimeMillis()
+            ghosts.removeAll { now - it.bornMs > 1800 }
+        }
+    }
 
-    // Where the video actually sits inside the view (letterboxed to keep its shape).
     val fit = videoRect(frameSize, viewSize)
+    fun toVideo(o: androidx.compose.ui.geometry.Offset): ScreenPt? {
+        val (left, top, w, h) = fit ?: return null
+        return ScreenPt(((o.x - left) / w).coerceIn(0f, 1f), ((o.y - top) / h).coerceIn(0f, 1f))
+    }
 
     Box(modifier.onSizeChanged { viewSize = it }) {
         AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
         Box(
-            Modifier.fillMaxSize().pointerInput(fit) {
-                detectTapGestures { o ->
-                    val (left, top, w, h) = fit ?: return@detectTapGestures
-                    val u = (o.x - left) / w
-                    val v = (o.y - top) / h
-                    if (u in 0f..1f && v in 0f..1f) onTap(u, v)
+            Modifier.fillMaxSize().pointerInput(fit, tool, color) {
+                if (tool == DrawTool.TAG) {
+                    detectTapGestures { o -> toVideo(o)?.let { onTag(it.u, it.v) } }
+                } else {
+                    detectDragGestures(
+                        onDragStart = { o -> drawing = Stroke(tool, listOf(o), color, 0) },
+                        onDrag = { change, _ -> drawing = drawing?.let { it.copy(points = it.points + change.position) } },
+                        onDragEnd = {
+                            val stroke = drawing
+                            drawing = null
+                            if (stroke != null && stroke.points.size >= 2) {
+                                val pts = when (tool) {
+                                    DrawTool.CIRCLE, DrawTool.ARROW -> listOf(stroke.points.first(), stroke.points.last())
+                                    else -> stroke.points
+                                }.mapNotNull { toVideo(it) }
+                                if (pts.size >= 2) {
+                                    onSketch(tool, pts)
+                                    ghosts += stroke.copy(bornMs = System.currentTimeMillis())
+                                }
+                            }
+                        },
+                        onDragCancel = { drawing = null },
+                    )
                 }
             },
         ) {
             fit?.let { (left, top, w, h) ->
                 LabelLayer(overlay?.labels.orEmpty(), w, h, left, top, viewSize)
             }
+            Canvas(Modifier.fillMaxSize()) {
+                ghosts.forEach { drawStroke(it, alpha = 0.45f) }
+                drawing?.let { drawStroke(it, alpha = 1f) }
+            }
             val status = when {
-                state == CallState.CONNECTING || track == null -> "Connecting to the owner's camera…"
+                state == CallState.CONNECTING || track == null -> "Connecting to the technician's camera…"
                 state == CallState.ENDED -> "Video ended"
                 else -> overlay?.status
             }
-            Pill(status ?: "Live · tap the robot to mark a spot", if (status == null) Palette.Fault else Palette.Warn,
+            Pill(status ?: "Live · draw on the video to guide the technician", if (status == null) Palette.Fault else Palette.Warn,
                 modifier = Modifier.align(Alignment.TopStart).padding(12.dp))
             MuteButton(call, Modifier.align(Alignment.BottomEnd).padding(12.dp))
+        }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawStroke(s: Stroke, alpha: Float) {
+    val c = s.color.copy(alpha = alpha)
+    val style = androidx.compose.ui.graphics.drawscope.Stroke(width = 7f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    val a = s.points.first()
+    val b = s.points.last()
+    when (s.tool) {
+        DrawTool.CIRCLE -> drawCircle(c, radius = (b - a).getDistance(), center = a, style = style)
+        DrawTool.ARROW -> {
+            drawLine(c, a, b, strokeWidth = 7f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            val d = b - a
+            val len = d.getDistance().coerceAtLeast(1f)
+            val u = androidx.compose.ui.geometry.Offset(d.x / len, d.y / len)
+            val n = androidx.compose.ui.geometry.Offset(-u.y, u.x)
+            drawLine(c, b, b - u * 28f + n * 16f, strokeWidth = 7f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            drawLine(c, b, b - u * 28f - n * 16f, strokeWidth = 7f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        else -> {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(a.x, a.y)
+                s.points.drop(1).forEach { lineTo(it.x, it.y) }
+            }
+            drawPath(path, c, style = style)
         }
     }
 }

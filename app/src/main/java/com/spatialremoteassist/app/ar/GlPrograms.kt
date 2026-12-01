@@ -193,6 +193,60 @@ internal object RobotGeometry {
         return b
     }
 
+    /**
+     * A flat band following [pts] (anchor frame), [width] metres wide, lying on whatever surface
+     * the points sit on. With [dash] the band is broken into dash/gap pieces of that length.
+     */
+    fun ribbon(pts: List<com.spatialremoteassist.core.model.Vec3>, width: Float, dash: Float = 0f): Mesh {
+        val b = Builder()
+        val up = floatArrayOf(0f, 1f, 0f)
+        var travelled = 0f
+        for ((a, c) in pts.zipWithNext()) {
+            val dx = c.x - a.x; val dz = c.z - a.z
+            val len = kotlin.math.hypot(dx, dz)
+            if (len < 1e-5f) continue
+            val on = dash <= 0f || ((travelled / dash).toInt() % 2 == 0)
+            travelled += len
+            if (!on) continue
+            val nx = -dz / len * width / 2; val nz = dx / len * width / 2
+            b.quad(
+                floatArrayOf(a.x + nx, a.y, a.z + nz), floatArrayOf(c.x + nx, c.y, c.z + nz),
+                floatArrayOf(c.x - nx, c.y, c.z - nz), floatArrayOf(a.x - nx, a.y, a.z - nz), up,
+            )
+        }
+        return b.build(null, floatArrayOf(1f, 1f, 1f))
+    }
+
+    /** Flat triangular arrow head at [tip], pointing away from [from]. */
+    fun arrowHead(from: com.spatialremoteassist.core.model.Vec3, tip: com.spatialremoteassist.core.model.Vec3, size: Float): Mesh {
+        val dx = tip.x - from.x; val dz = tip.z - from.z
+        val len = kotlin.math.hypot(dx, dz).coerceAtLeast(1e-5f)
+        val ux = dx / len; val uz = dz / len
+        val bx = tip.x - ux * size; val bz = tip.z - uz * size
+        val b = Builder()
+        b.tri(
+            floatArrayOf(tip.x + ux * size * 0.2f, tip.y, tip.z + uz * size * 0.2f),
+            floatArrayOf(bx - uz * size * 0.6f, tip.y, bz + ux * size * 0.6f),
+            floatArrayOf(bx + uz * size * 0.6f, tip.y, bz - ux * size * 0.6f),
+            floatArrayOf(0f, 1f, 0f),
+        )
+        return b.build(null, floatArrayOf(1f, 1f, 1f))
+    }
+
+    /** Downward-pointing cone that bobs above a circled spot: "look here". */
+    fun pinCone(radius: Float = 0.035f, height: Float = 0.09f, seg: Int = 24): Mesh {
+        val b = Builder()
+        for (i in 0 until seg) {
+            val a0 = 2 * PI * i / seg; val a1 = 2 * PI * (i + 1) / seg
+            val p0 = floatArrayOf(radius * cos(a0).toFloat(), height, radius * sin(a0).toFloat())
+            val p1 = floatArrayOf(radius * cos(a1).toFloat(), height, radius * sin(a1).toFloat())
+            val mid = (a0 + a1) / 2
+            b.tri(floatArrayOf(0f, 0f, 0f), p1, p0, floatArrayOf(cos(mid).toFloat() * 0.9f, -0.4f, sin(mid).toFloat() * 0.9f))
+            b.tri(floatArrayOf(0f, height, 0f), p0, p1, floatArrayOf(0f, 1f, 0f))
+        }
+        return b.build(null, floatArrayOf(1f, 1f, 1f), Material(specular = 0.5f, shininess = 30f))
+    }
+
     /** Soft contact shadow on the floor under the robot. */
     fun shadow(): Mesh = annulus(0f, 0.26f, 0.001f, seg = 48).build(null, floatArrayOf(0f, 0f, 0f))
 
@@ -280,6 +334,10 @@ internal class MeshProgram {
             varying vec3 v_World;
             varying vec3 v_Local;
             void main() {
+                if (u_Mode > 1.5) {
+                    gl_FragColor = u_Color;
+                    return;
+                }
                 if (u_Mode > 0.5) {
                     float d = length(v_Local.xz) / 0.26;
                     float a = 0.55 * (1.0 - smoothstep(0.55, 1.0, d));
@@ -311,7 +369,7 @@ internal class MeshProgram {
 
     fun draw(
         mesh: Mesh, mvp: FloatArray, model: FloatArray, color: FloatArray, alpha: Float,
-        eye: FloatArray = floatArrayOf(0f, 0f, 0f), light: Float = 1f, shadow: Boolean = false,
+        eye: FloatArray = floatArrayOf(0f, 0f, 0f), light: Float = 1f, shadow: Boolean = false, flat: Boolean = false,
     ) {
         GLES20.glUseProgram(program)
         GLES20.glUniformMatrix4fv(u.getValue("u_Mvp"), 1, false, mvp, 0)
@@ -322,7 +380,7 @@ internal class MeshProgram {
         GLES20.glUniform1f(u.getValue("u_Specular"), mesh.material.specular)
         GLES20.glUniform1f(u.getValue("u_Shininess"), mesh.material.shininess)
         GLES20.glUniform1f(u.getValue("u_Brushed"), if (mesh.material.brushed) 1f else 0f)
-        GLES20.glUniform1f(u.getValue("u_Mode"), if (shadow) 1f else 0f)
+        GLES20.glUniform1f(u.getValue("u_Mode"), if (flat) 2f else if (shadow) 1f else 0f)
         GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, mesh.positions)
         GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, 0, mesh.normals)
         GLES20.glEnableVertexAttribArray(aPos)

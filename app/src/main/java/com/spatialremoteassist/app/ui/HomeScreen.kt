@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.spatialremoteassist.app.Screen
 import com.spatialremoteassist.core.model.OperatingState
 import com.spatialremoteassist.core.model.RobotError
+import com.spatialremoteassist.core.virtual.VirtualFault
 
 @Composable
 fun HomeScreen(vm: AssistViewModel, navigate: (Screen) -> Unit) {
@@ -54,7 +55,8 @@ private fun OwnerHome(vm: AssistViewModel, navigate: (Screen) -> Unit) {
     val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     HomeColumn {
-        Text("AR Care", color = Palette.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("BSG XR Assist", color = Palette.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        if (vm.canPickScenario) ScenarioPicker(vm)
 
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Palette.Surface).padding(20.dp),
@@ -87,11 +89,12 @@ private fun OwnerHome(vm: AssistViewModel, navigate: (Screen) -> Unit) {
 
         PrimaryButton("Diagnose in AR", { navigate(Screen.AR) }, Modifier.fillMaxWidth())
         SecondaryButton("Stuck-spot replay & part health", { navigate(Screen.REPLAY) }, Modifier.fillMaxWidth())
-        SecondaryButton("Get live help from an expert", {
+        SecondaryButton("Request Expert Assistance", {
             mic.launch(Manifest.permission.RECORD_AUDIO)
             vm.startOwnerSession(asTablet = false, code = null)
             navigate(Screen.AR)
         }, Modifier.fillMaxWidth())
+        SecondaryButton("Service reports", { navigate(Screen.REPORTS) }, Modifier.fillMaxWidth())
 
         Spacer(Modifier.height(8.dp))
         Text("Second screen", color = Palette.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -125,8 +128,8 @@ private fun ExpertHome(vm: AssistViewModel, navigate: (Screen) -> Unit) {
     LaunchedEffect(session != null) { if (session != null) navigate(Screen.DASHBOARD) }
 
     HomeColumn {
-        Text("AR Care Expert", color = Palette.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("Join a customer's session with the 6-digit code shown on their phone.", color = Palette.Muted, fontSize = 15.sp)
+        Text("BSG XR Expert", color = Palette.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Join a technician's session with the 6-digit code shown on their phone.", color = Palette.Muted, fontSize = 15.sp)
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Palette.Surface).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -218,4 +221,38 @@ fun stateText(s: OperatingState) = when (s) {
     OperatingState.ERROR -> "Stopped"
     OperatingState.SELF_TEST -> "Running a self-test"
     OperatingState.UPDATING -> "Updating firmware"
+}
+
+private val scenarios = listOf(
+    VirtualFault.OBSTACLE to "Stopped: object in its path",
+    VirtualFault.BRUSH_TANGLE to "Main brush jammed",
+    VirtualFault.WHEEL_HAIR to "Hair on a wheel",
+    VirtualFault.CAMERA_BLOCKED to "Navigation camera blocked",
+    VirtualFault.FILTER_CLOGGED to "Filter clogged",
+    VirtualFault.NONE to "No fault",
+)
+
+/** Step 1 of the demo: choose what goes wrong with the (virtual) robot. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ScenarioPicker(vm: AssistViewModel) {
+    val current by vm.scenario.collectAsState()
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Palette.Card).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Robot's simulated issue", color = Palette.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            scenarios.forEach { (fault, label) ->
+                androidx.compose.material3.FilterChip(
+                    selected = current == fault,
+                    onClick = { vm.selectScenario(fault) },
+                    label = { Text(label) },
+                )
+            }
+        }
+    }
 }
