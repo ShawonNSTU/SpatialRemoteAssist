@@ -14,7 +14,7 @@ import kotlin.math.hypot
  */
 object RobotAlignment {
     /** Height of the POWERbot's body top above the floor, metres. */
-    const val TOP_HEIGHT_M = 0.09f
+    const val TOP_HEIGHT_M = 0.097f
 
     /** Robot centre on the floor under a tap on the robot's top, or null if the ray never gets there. */
     fun centreFromTap(origin: Vec3, dir: Vec3, floorY: Float, topHeight: Float = TOP_HEIGHT_M, maxDistance: Float = 4f): Vec3? {

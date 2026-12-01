@@ -57,6 +57,10 @@ data class OverlayFrame(
     val hud: ScreenPoint? = null,
     /** One line of what the AR is seeing, for troubleshooting from a screenshot. */
     val debug: String? = null,
+    /** While searching: 1 = scanning the floor, 2 = scanning the robot. */
+    val scanStep: Int = 0,
+    val floorProgress: Float = 0f,
+    val robotProgress: Float = 0f,
 )
 
 /**
@@ -328,6 +332,7 @@ class ArRenderer(
         val cam = frame.camera.pose
         val points = runCatching { depthPoints(frame) }.getOrNull()
         lastPointCount = points?.size ?: 0
+        if (points != null && anchor == null) runCatching { updateCloud(points, cam.ty()) }
         if (points == null || points.size < 200) { lastMiss = "no depth yet"; finderBusy.set(false); return }
         val known = floorHeight(cam.ty())
         val robotSpec = spec
@@ -433,8 +438,8 @@ class ArRenderer(
         val c = placeLock.candidate ?: return
         val ring = topRing ?: return
         val model = ArMath.multiply(
-            ArMath.translation(Vec3(c.centre.x, c.floorY + spec.topHeightM + 0.004f, c.centre.z)),
-            ArMath.rotationY(c.yaw ?: 0f),
+            ArMath.translation(Vec3(c.centre.x, c.floorY + spec.topHeightM + 0.003f, c.centre.z)),
+            ArMath.rotationY(c.yaw ?: robotYaw),
         )
         val m = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
         val pulse = 0.5f + 0.5f * sin(seconds * 6f)
@@ -444,6 +449,82 @@ class ArRenderer(
     }
     private var robotYaw = 0f
     private var topRing: Mesh? = null
+    private val pointProgram = PointProgram()
+
+    // ---- scanning visuals: the floor as a dot grid, the robot as a sweeping point cloud ----
+    private var floorDots: java.nio.FloatBuffer? = null
+    private var floorDotCount = 0
+    private var floorArea = 0f
+    private var cloudDots: java.nio.FloatBuffer? = null
+    private var cloudCount = 0
+    private var scanFrame = 0L
+
+    private fun updateFloorDots(cameraY: Float) {
+        if (scanFrame++ % 15L != 0L) return
+        val out = ArrayList<Float>()
+        var area = 0f
+        for (plane in session.getAllTrackables(Plane::class.java)) {
+            if (plane.trackingState != TrackingState.TRACKING || plane.subsumedBy != null) continue
+            if (plane.type != Plane.Type.HORIZONTAL_UPWARD_FACING || plane.centerPose.ty() > cameraY - 0.3f) continue
+            area += plane.extentX * plane.extentZ
+            val poly = plane.polygon
+            val n = poly.limit() / 2
+            if (n < 3) continue
+            val xs = FloatArray(n) { poly.get(2 * it) }; val zs = FloatArray(n) { poly.get(2 * it + 1) }
+            val step = 0.07f
+            var x = xs.min()
+            while (x <= xs.max()) {
+                var z = zs.min()
+                while (z <= zs.max()) {
+                    if (insidePolygon(x, z, xs, zs) && out.size < 3 * 2500) {
+                        val w = plane.centerPose.transformPoint(floatArrayOf(x, 0f, z))
+                        out += w[0]; out += w[1] + 0.002f; out += w[2]
+                    }
+                    z += step
+                }
+                x += step
+            }
+        }
+        floorArea = area
+        floorDots = floatBuffer(out.toFloatArray())
+        floorDotCount = out.size / 3
+    }
+
+    private fun insidePolygon(x: Float, z: Float, xs: FloatArray, zs: FloatArray): Boolean {
+        var inside = false
+        var j = xs.size - 1
+        for (i in xs.indices) {
+            if ((zs[i] > z) != (zs[j] > z) && x < (xs[j] - xs[i]) * (z - zs[i]) / (zs[j] - zs[i]) + xs[i]) inside = !inside
+            j = i
+        }
+        return inside
+    }
+
+    /** Depth points standing up from the floor (the robot, the dock, ...), to show what's scanned. */
+    private fun updateCloud(points: List<Vec3>, cameraY: Float) {
+        val floor = floorHeight(cameraY) ?: finderFloorY ?: return
+        val raised = points.filter { val h = it.y - floor; h in 0.02f..0.3f }
+        val stride = maxOf(1, raised.size / 3000)
+        val arr = FloatArray((raised.size / stride) * 3)
+        var k = 0
+        for (i in raised.indices step stride) {
+            if (k + 3 > arr.size) break
+            val p = raised[i]; arr[k++] = p.x; arr[k++] = p.y; arr[k++] = p.z
+        }
+        cloudDots = floatBuffer(arr)
+        cloudCount = k / 3
+    }
+
+    private fun drawScan(viewProjection: FloatArray, seconds: Float) {
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        val size = width / 90f
+        floorDots?.let { pointProgram.draw(it, floorDotCount, viewProjection, floatArrayOf(0.85f, 0.95f, 1f), 0.55f, size, seconds, sweep = false) }
+        if (!drawVirtualRobot) cloudDots?.let { pointProgram.draw(it, cloudCount, viewProjection, floatArrayOf(0.37f, 0.88f, 0.83f), 0.95f, size * 1.5f, seconds, sweep = true) }
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
     private var footRing: Mesh? = null
     private var frontArrow: Mesh? = null
     private var highlightRing: Mesh? = null
@@ -529,8 +610,10 @@ class ArRenderer(
         shadowMesh = RobotGeometry.shadow()
         ring = RobotGeometry.floorRing(0.19f, 0.205f, floatArrayOf(0.37f, 0.88f, 0.83f))
         pin = RobotGeometry.pinCone()
-        topRing = RobotGeometry.floorRing(0.172f, 0.184f, floatArrayOf(0.37f, 0.88f, 0.83f))
-        footRing = RobotGeometry.floorRing(0.186f, 0.215f, floatArrayOf(0.37f, 0.88f, 0.83f))
+        // The digital twin's glowing edges: the real D-shaped outline at the lid and at the floor.
+        topRing = RobotGeometry.outlineBand(RobotGeometry.dOutline(), 0.0f, 0.007f)
+        footRing = RobotGeometry.outlineBand(RobotGeometry.dOutline(inset = -0.01f), 0.003f, 0.012f)
+        pointProgram.create()
         frontArrow = RobotGeometry.arrowHead(Vec3(0f, 0f, 0.05f), Vec3(0f, 0f, 0.16f), 0.08f)
         highlightRing = RobotGeometry.floorRing(0.03f, 0.042f, floatArrayOf(1f, 0.42f, 0.37f))
         val lifted = RobotPath.points.map { it.copy(y = 0.003f) }
@@ -656,20 +739,29 @@ class ArRenderer(
         if (a == null) {
             smoothHome = null
             meshProgram.depth = null
+            runCatching { updateFloorDots(camera.pose.ty()) }
+            drawScan(viewProjection, seconds)
             drawSketches(viewProjection, view, seconds)
             if (!drawVirtualRobot) {
                 // Real robot: the marker locks it at once; depth (when the phone has it) finds an
                 // unmarked robot; a tap is always available.
                 if (canAutoFind) drawCandidate(viewProjection, view, seconds)
                 if (searchStartNs == 0L) searchStartNs = now
+                val floorKnown = floorHeight(camera.pose.ty()) != null || finderFloorY != null
                 val hint = when {
                     now < noteUntilNs -> note
                     placeLock.candidate != null -> "${spec.model} found · hold steady"
-                    !robotLearned -> "First time with this robot: look down at it and tap the middle of its top"
+                    !floorKnown -> "Move the tablet slowly from side to side over the floor around the robot"
+                    !robotLearned -> "Now look down at the robot and tap the middle of its lid"
                     now - searchStartNs > 8_000_000_000L -> "Not recognised yet? Tap the middle of the robot's top"
                     else -> null
                 }
-                _overlay.value = OverlayFrame(TrackingUi.SEARCHING, hint, debug = diagnostics(camera.pose.ty()))
+                _overlay.value = OverlayFrame(
+                    TrackingUi.SEARCHING, hint, debug = diagnostics(camera.pose.ty()),
+                    scanStep = if (floorKnown) 2 else 1,
+                    floorProgress = if (floorKnown) 1f else (floorArea / 0.5f).coerceIn(0f, 0.95f),
+                    robotProgress = placeLock.progress,
+                )
             } else {
                 _overlay.value = OverlayFrame(if (floorFound) TrackingUi.READY_TO_PLACE else TrackingUi.FIND_FLOOR)
             }
@@ -727,7 +819,7 @@ class ArRenderer(
         } else {
             // The guides sit on the real robot: depth would hide them behind the robot itself.
             meshProgram.depth = null
-            drawRealRobotGuides(viewProjection, anchorMatrix, view, seconds)
+            drawRealRobotGuides(viewProjection, anchorMatrix, view, seconds, model, floatArrayOf(camera.pose.tx(), camera.pose.ty(), camera.pose.tz()))
         }
 
         // Drawings lie on real surfaces; depth noise there only makes them flicker.
@@ -1009,19 +1101,33 @@ class ArRenderer(
     }
 
     /** Real robot: outline hugging its top and footprint, a front arrow, and pulsing rings on parts. */
-    private fun drawRealRobotGuides(viewProjection: FloatArray, anchorMatrix: FloatArray, view: FloatArray, seconds: Float) {
+    private fun drawRealRobotGuides(
+        viewProjection: FloatArray, anchorMatrix: FloatArray, view: FloatArray, seconds: Float,
+        model: FloatArray, eye: FloatArray,
+    ) {
         val pulse = 0.5f + 0.5f * sin(seconds * 4f)
         val mvpAnchor = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, anchorMatrix, 0) }
         val teal = floatArrayOf(0.37f, 0.88f, 0.83f)
         blend(true)
         val strong = aligning
+        // Digital twin: the robot's 3D model as a hologram over the real one; the part to work on
+        // glows red, parts to watch amber.
+        val mvpModel = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, model, 0) }
+        for (mesh in robotMeshes) {
+            val (c, a) = when (mesh.part) {
+                in faultParts -> floatArrayOf(1f, 0.36f, 0.32f) to (0.55f + 0.4f * pulse)
+                in warnParts -> floatArrayOf(1f, 0.77f, 0.42f) to 0.55f
+                else -> teal to (if (strong) 0.32f else 0.2f)
+            }
+            meshProgram.draw(mesh, mvpModel, model, c, a, eye = eye, hologram = true, time = seconds)
+        }
         topRing?.let {
-            val top = ArMath.multiply(anchorMatrix, ArMath.translation(Vec3(0f, RobotAlignment.TOP_HEIGHT_M, 0f)))
+            val top = ArMath.multiply(model, ArMath.translation(Vec3(0f, spec.topHeightM + 0.002f, 0f)))
             val m = FloatArray(16).also { x -> Matrix.multiplyMM(x, 0, viewProjection, 0, top, 0) }
-            meshProgram.draw(it, m, top, teal, if (strong) 0.55f + 0.4f * pulse else 0.45f, flat = true, view = view)
+            meshProgram.draw(it, m, top, teal, if (strong) 0.6f + 0.35f * pulse else 0.75f, flat = true, view = view)
             if (strong) frontArrow?.let { fa -> meshProgram.draw(fa, m, top, teal, 0.95f, flat = true, view = view) }
         }
-        footRing?.let { meshProgram.draw(it, mvpAnchor, anchorMatrix, teal, if (strong) 0.35f else 0.18f, flat = true, view = view) }
+        footRing?.let { meshProgram.draw(it, mvpAnchor, anchorMatrix, teal, if (strong) 0.5f else 0.35f, flat = true, view = view) }
         // Fault and focus parts: pulsing rings where the part is (on the top for parts underneath).
         val ring = highlightRing
         if (ring != null && !strong) {

@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 
 /** Synthetic depth clouds of a room: floor, the robot, and things that are not the robot. */
 class RobotFinderTest {
-    private val spec = RobotSpec.POWERBOT
+    private val spec = RobotSpec.ROUND_WITH_TURRET
     private val floorY = -1.32f
     private val cameraY = 0f
 

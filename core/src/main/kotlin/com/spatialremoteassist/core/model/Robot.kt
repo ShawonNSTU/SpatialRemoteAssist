@@ -28,15 +28,17 @@ enum class PartSide { TOP, BOTTOM, FRONT }
  * with the cyclone dust bin standing up at the back to 0.165 m.
  */
 enum class RobotPart(val displayName: String, val local: Vec3, val side: PartSide) {
-    NAV_CAMERA("Navigation camera", Vec3(0f, 0.165f, -0.075f), PartSide.TOP),
-    DUSTBIN("Dust bin", Vec3(0f, 0.165f, -0.12f), PartSide.TOP),
-    FILTER("Filter", Vec3(0.045f, 0.165f, -0.14f), PartSide.TOP),
-    BUMPER("Front bumper", Vec3(0f, 0.05f, 0.185f), PartSide.FRONT),
-    MAIN_BRUSH("Main brush", Vec3(0f, 0f, 0.085f), PartSide.BOTTOM),
-    LEFT_WHEEL("Left wheel", Vec3(-0.135f, 0f, 0f), PartSide.BOTTOM),
-    RIGHT_WHEEL("Right wheel", Vec3(0.135f, 0f, 0f), PartSide.BOTTOM),
+    // Samsung POWERbot VR7000 (D-shaped: round back, straight front; 34 x 35 x 9.7 cm).
+    // Origin: centre of the round back on the floor; +Z = front, +Y = up.
+    NAV_CAMERA("Navigation camera", Vec3(0.098f, 0.099f, 0.055f), PartSide.TOP),
+    DUSTBIN("Dust bin", Vec3(0f, 0.1f, -0.02f), PartSide.TOP),
+    FILTER("Filter", Vec3(0f, 0.1f, -0.085f), PartSide.TOP),
+    BUMPER("Front bumper", Vec3(0f, 0.05f, 0.182f), PartSide.FRONT),
+    MAIN_BRUSH("Main brush", Vec3(0f, 0f, 0.135f), PartSide.BOTTOM),
+    LEFT_WHEEL("Left wheel", Vec3(-0.125f, 0f, -0.01f), PartSide.BOTTOM),
+    RIGHT_WHEEL("Right wheel", Vec3(0.125f, 0f, -0.01f), PartSide.BOTTOM),
     CASTER_WHEEL("Caster wheel", Vec3(0f, 0f, -0.13f), PartSide.BOTTOM),
-    CLIFF_SENSORS("Cliff sensors", Vec3(0f, 0f, 0.16f), PartSide.BOTTOM),
+    CLIFF_SENSORS("Cliff sensors", Vec3(0f, 0f, 0.165f), PartSide.BOTTOM),
     BATTERY("Battery", Vec3(0f, 0.03f, -0.06f), PartSide.BOTTOM);
 }
 

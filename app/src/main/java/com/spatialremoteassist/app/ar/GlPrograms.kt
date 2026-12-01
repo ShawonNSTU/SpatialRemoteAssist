@@ -254,39 +254,75 @@ internal object RobotGeometry {
     fun floorRing(inner: Float, outer: Float, color: FloatArray, seg: Int = 64): Mesh =
         annulus(inner, outer, 0.002f, seg = seg).build(null, color)
 
-    fun powerbot(): List<Mesh> {
-        val frontArc = PI / 2 // +Z
-        return listOf(
-            // Lower body and skirt.
-            cylinder(0f, 0f, 0.168f, 0.012f, 0.045f, top = false, bottom = true).build(null, rgb(0x1B1E21), SATIN),
-            // Brushed silver rim: vertical band plus rounded shoulder up to the top.
-            cylinder(0f, 0f, 0.18f, 0.045f, 0.075f, top = false, bottom = false).build(null, rgb(0xB4B9BE), METAL),
-            coneBand(0.18f, 0.075f, 0.165f, 0.088f).build(null, rgb(0xC2C7CC), METAL),
-            annulus(0.12f, 0.165f, 0.088f).build(null, rgb(0xB9BEC3), METAL),
-            // Glossy black top.
-            cylinder(0f, 0f, 0.12f, 0.086f, 0.091f, top = true, bottom = false).build(null, rgb(0x0F1113), GLOSS),
-            // Raised plate in the middle.
-            box(-0.085f, 0.085f, 0.091f, 0.101f, -0.07f, 0.04f).build(null, rgb(0x17191C), SATIN),
-            // Front bumper, rubber.
-            cylinder(0f, 0f, 0.184f, 0.018f, 0.07f, top = false, bottom = false, seg = 32, from = frontArc - 1.1, to = frontArc + 1.1)
-                .build(RobotPart.BUMPER, rgb(0x0E0F11), MATTE),
-            // Touch buttons.
-            annulus(0.008f, 0.0115f, 0.0915f, -0.04f, 0.085f, 24).build(null, rgb(0xE6E9EC), MATTE),
-            annulus(0.008f, 0.0115f, 0.0915f, 0f, 0.085f, 24).build(null, rgb(0xE6E9EC), MATTE),
-            annulus(0.008f, 0.0115f, 0.0915f, 0.04f, 0.085f, 24).build(null, rgb(0xE6E9EC), MATTE),
-            // Cyclone dust bin with grey band, standing at the back.
-            box(-0.082f, 0.082f, 0.088f, 0.118f, -0.172f, -0.066f).build(null, rgb(0x8D9399), SATIN),
-            box(-0.078f, 0.078f, 0.118f, 0.165f, -0.168f, -0.07f).build(RobotPart.DUSTBIN, rgb(0x0B0C0E), GLOSS),
-            box(-0.012f, 0.012f, 0.150f, 0.166f, -0.078f, -0.070f).build(RobotPart.NAV_CAMERA, rgb(0x2A3A48), GLOSS),
-            box(0.02f, 0.07f, 0.1655f, 0.167f, -0.16f, -0.12f).build(RobotPart.FILTER, rgb(0x1A1C1F), SATIN),
-            // Underside: front brush, large drive wheels, rear caster, cliff sensors.
-            box(-0.12f, 0.12f, 0.003f, 0.012f, 0.06f, 0.11f).build(RobotPart.MAIN_BRUSH, rgb(0x8A8F94), SATIN),
-            cylinder(-0.135f, 0f, 0.035f, 0f, 0.012f, top = false, bottom = true, seg = 24).build(RobotPart.LEFT_WHEEL, rgb(0x111417), MATTE),
-            cylinder(0.135f, 0f, 0.035f, 0f, 0.012f, top = false, bottom = true, seg = 24).build(RobotPart.RIGHT_WHEEL, rgb(0x111417), MATTE),
-            cylinder(0f, -0.13f, 0.016f, 0f, 0.012f, top = false, bottom = true, seg = 20).build(RobotPart.CASTER_WHEEL, rgb(0x111417), MATTE),
-            box(-0.03f, 0.03f, 0.004f, 0.012f, 0.15f, 0.166f).build(RobotPart.CLIFF_SENSORS, rgb(0x3A4651), GLOSS),
-        )
+    /**
+     * Outline of the POWERbot VR7000's D-shaped footprint, counter-clockwise seen from above:
+     * a round back (radius [r], centred on the origin) and a straight front [front] ahead of it,
+     * with rounded front corners.
+     */
+    fun dOutline(r: Float = 0.1705f, front: Float = 0.1785f, corner: Float = 0.045f, inset: Float = 0f, steps: Int = 40): List<FloatArray> {
+        val rr = r - inset; val ff = front - inset; val c = (corner - inset).coerceAtLeast(0.005f)
+        val pts = ArrayList<FloatArray>()
+        // Back half-circle from the left side (-x) round the back to the right side (+x).
+        for (i in 0..steps) {
+            val a = PI + PI * i / steps
+            pts += floatArrayOf((rr * cos(a)).toFloat(), (rr * sin(a)).toFloat())
+        }
+        // Right side forward, front-right corner, front edge, front-left corner.
+        for (i in 0..8) {
+            val a = (PI / 2) * i / 8 // 0 .. 90 degrees
+            pts += floatArrayOf((rr - c + c * cos(a)).toFloat(), (ff - c + c * sin(a)).toFloat())
+        }
+        for (i in 0..8) {
+            val a = PI / 2 + (PI / 2) * i / 8
+            pts += floatArrayOf((-rr + c + c * cos(a)).toFloat(), (ff - c + c * sin(a)).toFloat())
+        }
+        return pts
     }
+
+    /** A vertical prism over [outline] from y0 to y1, with optional top and bottom caps. */
+    private fun prism(outline: List<FloatArray>, y0: Float, y1: Float, top: Boolean, bottom: Boolean): Builder {
+        val b = Builder()
+        val cx = outline.map { it[0] }.average().toFloat(); val cz = outline.map { it[1] }.average().toFloat()
+        for (i in outline.indices) {
+            val p = outline[i]; val q = outline[(i + 1) % outline.size]
+            val dx = q[0] - p[0]; val dz = q[1] - p[1]
+            val len = kotlin.math.sqrt(dx * dx + dz * dz).coerceAtLeast(1e-6f)
+            var nx = dz / len; var nz = -dx / len
+            // Point the side normal away from the middle.
+            if ((p[0] - cx) * nx + (p[1] - cz) * nz < 0) { nx = -nx; nz = -nz }
+            b.quad(floatArrayOf(p[0], y0, p[1]), floatArrayOf(p[0], y1, p[1]), floatArrayOf(q[0], y1, q[1]), floatArrayOf(q[0], y0, q[1]), floatArrayOf(nx, 0f, nz))
+            if (top) b.tri(floatArrayOf(cx, y1, cz), floatArrayOf(q[0], y1, q[1]), floatArrayOf(p[0], y1, p[1]), floatArrayOf(0f, 1f, 0f))
+            if (bottom) b.tri(floatArrayOf(cx, y0, cz), floatArrayOf(p[0], y0, p[1]), floatArrayOf(q[0], y0, q[1]), floatArrayOf(0f, -1f, 0f))
+        }
+        return b
+    }
+
+    /** Thin band following a closed outline at height y (the glowing edges of the digital twin). */
+    fun outlineBand(outline: List<FloatArray>, y: Float, width: Float = 0.006f): Mesh =
+        ribbon((outline + listOf(outline.first())).map { com.spatialremoteassist.core.model.Vec3(it[0], y, it[1]) }, width)
+
+    /**
+     * Samsung POWERbot VR7000 (D-shaped, 34 x 35 x 9.7 cm): dark base, brushed titanium rim, black
+     * lid with the CycloneForce dust bin running front to back, the camera window beside it, the
+     * straight front bumper, and the underside parts the repair steps point at.
+     * Origin: centre of the round back, on the floor; +Z = front.
+     */
+    fun powerbot(): List<Mesh> = listOf(
+        prism(dOutline(inset = 0.004f), 0.012f, 0.05f, top = false, bottom = true).build(null, rgb(0x1B1E21), SATIN),
+        prism(dOutline(), 0.05f, 0.088f, top = false, bottom = false).build(null, rgb(0xB4B9BE), METAL),
+        prism(dOutline(), 0.088f, 0.092f, top = true, bottom = false).build(null, rgb(0xC2C7CC), METAL),
+        prism(dOutline(inset = 0.03f), 0.092f, 0.097f, top = true, bottom = false).build(null, rgb(0x0F1113), GLOSS),
+        // CycloneForce dust bin with the filter at its back end.
+        box(-0.055f, 0.055f, 0.097f, 0.1f, -0.11f, 0.07f).build(RobotPart.DUSTBIN, rgb(0x17191C), GLOSS),
+        box(-0.045f, 0.045f, 0.1f, 0.101f, -0.105f, -0.065f).build(RobotPart.FILTER, rgb(0x2A2D31), SATIN),
+        box(0.075f, 0.12f, 0.097f, 0.099f, 0.02f, 0.09f).build(RobotPart.NAV_CAMERA, rgb(0x2A3A48), GLOSS),
+        box(-0.165f, 0.165f, 0.015f, 0.07f, 0.172f, 0.184f).build(RobotPart.BUMPER, rgb(0x0E0F11), MATTE),
+        box(-0.14f, 0.14f, 0.003f, 0.012f, 0.11f, 0.16f).build(RobotPart.MAIN_BRUSH, rgb(0x8A8F94), SATIN),
+        cylinder(-0.125f, -0.01f, 0.035f, 0f, 0.012f, top = false, bottom = true, seg = 24).build(RobotPart.LEFT_WHEEL, rgb(0x111417), MATTE),
+        cylinder(0.125f, -0.01f, 0.035f, 0f, 0.012f, top = false, bottom = true, seg = 24).build(RobotPart.RIGHT_WHEEL, rgb(0x111417), MATTE),
+        cylinder(0f, -0.13f, 0.016f, 0f, 0.012f, top = false, bottom = true, seg = 20).build(RobotPart.CASTER_WHEEL, rgb(0x111417), MATTE),
+        box(-0.03f, 0.03f, 0.004f, 0.012f, 0.158f, 0.17f).build(RobotPart.CLIFF_SENSORS, rgb(0x3A4651), GLOSS),
+    )
 }
 
 /**
@@ -340,6 +376,7 @@ internal class MeshProgram {
             uniform mat3 u_DepthUv;
             uniform float u_UseDepth;
             uniform vec2 u_Viewport;
+            uniform float u_Time;
             varying vec3 v_Normal;
             varying vec3 v_World;
             varying vec3 v_Local;
@@ -359,6 +396,17 @@ internal class MeshProgram {
 
             void main() {
                 float vis = visibility();
+                if (u_Mode > 2.5) {
+                    // Hologram: see-through body, bright edges where the surface turns away,
+                    // and fine scan lines drifting up.
+                    vec3 n = normalize(v_Normal);
+                    vec3 v = normalize(u_Eye - v_World);
+                    float rim = pow(1.0 - abs(dot(n, v)), 2.0);
+                    float line = 1.0 - smoothstep(0.0, 0.12, fract(v_Local.y * 70.0 - u_Time * 0.7));
+                    float a = u_Color.a * (0.22 + 0.78 * rim) + 0.18 * line * u_Color.a;
+                    gl_FragColor = vec4(u_Color.rgb * (0.7 + 0.6 * rim), clamp(a, 0.0, 1.0));
+                    return;
+                }
                 if (u_Mode > 1.5) {
                     gl_FragColor = vec4(u_Color.rgb, u_Color.a * vis);
                     return;
@@ -390,16 +438,17 @@ internal class MeshProgram {
         aPos = GLES20.glGetAttribLocation(program, "a_Position")
         aNormal = GLES20.glGetAttribLocation(program, "a_Normal")
         listOf("u_Mvp", "u_Model", "u_View", "u_Color", "u_Eye", "u_Light", "u_Specular", "u_Shininess", "u_Brushed", "u_Mode",
-            "u_Depth", "u_DepthUv", "u_UseDepth", "u_Viewport")
+            "u_Depth", "u_DepthUv", "u_UseDepth", "u_Viewport", "u_Time")
             .forEach { u[it] = GLES20.glGetUniformLocation(program, it) }
     }
 
     fun draw(
         mesh: Mesh, mvp: FloatArray, model: FloatArray, color: FloatArray, alpha: Float,
         eye: FloatArray = floatArrayOf(0f, 0f, 0f), light: Float = 1f, shadow: Boolean = false, flat: Boolean = false,
-        view: FloatArray? = null,
+        view: FloatArray? = null, hologram: Boolean = false, time: Float = 0f,
     ) {
         GLES20.glUseProgram(program)
+        GLES20.glUniform1f(u.getValue("u_Time"), time)
         GLES20.glUniformMatrix4fv(u.getValue("u_Mvp"), 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(u.getValue("u_Model"), 1, false, model, 0)
         GLES20.glUniform4f(u.getValue("u_Color"), color[0], color[1], color[2], alpha)
@@ -408,7 +457,7 @@ internal class MeshProgram {
         GLES20.glUniform1f(u.getValue("u_Specular"), mesh.material.specular)
         GLES20.glUniform1f(u.getValue("u_Shininess"), mesh.material.shininess)
         GLES20.glUniform1f(u.getValue("u_Brushed"), if (mesh.material.brushed) 1f else 0f)
-        GLES20.glUniform1f(u.getValue("u_Mode"), if (flat) 2f else if (shadow) 1f else 0f)
+        GLES20.glUniform1f(u.getValue("u_Mode"), if (hologram) 3f else if (flat) 2f else if (shadow) 1f else 0f)
         val d = depth
         if (view != null && d != null && d.available) {
             GLES20.glUniformMatrix4fv(u.getValue("u_View"), 1, false, view, 0)
@@ -508,5 +557,68 @@ internal class DepthOcclusion {
         uvTransform[3] = t[4] - t[0]; uvTransform[4] = t[5] - t[1]; uvTransform[5] = 0f
         uvTransform[6] = t[0]; uvTransform[7] = t[1]; uvTransform[8] = 1f
         available = true
+    }
+}
+
+
+/**
+ * Round glowing dots in world space: the floor grid while scanning the floor, and the depth points
+ * on the robot while scanning it (with a sweep running across them).
+ */
+internal class PointProgram {
+    private var program = 0
+    private var aPos = 0
+    private val u = HashMap<String, Int>()
+
+    fun create() {
+        program = compileProgram(
+            """
+            uniform mat4 u_Mvp;
+            uniform float u_Size;
+            attribute vec4 a_Position;
+            varying vec3 v_World;
+            void main() {
+                v_World = a_Position.xyz;
+                gl_Position = u_Mvp * a_Position;
+                // Nearer dots are bigger, like real specks on the floor.
+                gl_PointSize = clamp(u_Size / max(gl_Position.w, 0.2), 2.0, u_Size * 2.0);
+            }
+            """.trimIndent(),
+            """
+            precision mediump float;
+            uniform vec4 u_Color;
+            uniform float u_Time;
+            uniform float u_Sweep;
+            varying vec3 v_World;
+            void main() {
+                vec2 c = gl_PointCoord - vec2(0.5);
+                float r = length(c);
+                if (r > 0.5) discard;
+                float a = 1.0 - smoothstep(0.18, 0.5, r);
+                if (u_Sweep > 0.5) {
+                    float wave = 0.5 + 0.5 * sin((v_World.x + v_World.z) * 14.0 - u_Time * 4.0);
+                    a *= 0.35 + 0.65 * pow(wave, 3.0);
+                }
+                gl_FragColor = vec4(u_Color.rgb, u_Color.a * a);
+            }
+            """.trimIndent(),
+        )
+        aPos = GLES20.glGetAttribLocation(program, "a_Position")
+        listOf("u_Mvp", "u_Size", "u_Color", "u_Time", "u_Sweep").forEach { u[it] = GLES20.glGetUniformLocation(program, it) }
+    }
+
+    fun draw(points: FloatBuffer, count: Int, mvp: FloatArray, color: FloatArray, alpha: Float, size: Float, time: Float, sweep: Boolean) {
+        if (count <= 0 || program == 0) return
+        GLES20.glUseProgram(program)
+        GLES20.glUniformMatrix4fv(u.getValue("u_Mvp"), 1, false, mvp, 0)
+        GLES20.glUniform1f(u.getValue("u_Size"), size)
+        GLES20.glUniform4f(u.getValue("u_Color"), color[0], color[1], color[2], alpha)
+        GLES20.glUniform1f(u.getValue("u_Time"), time)
+        GLES20.glUniform1f(u.getValue("u_Sweep"), if (sweep) 1f else 0f)
+        points.position(0)
+        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, points)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, count)
+        GLES20.glDisableVertexAttribArray(aPos)
     }
 }

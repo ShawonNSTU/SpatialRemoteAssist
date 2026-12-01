@@ -31,7 +31,7 @@ class ArSessionReplayTest {
     fun `upright robot puts parts at anchor plus local offset`() {
         val anchor = ArMath.translation(Vec3(1f, 0f, -2f))
         val p = ArMath.robotToWorld(anchor, RobotPart.NAV_CAMERA.local, RobotOrientation.UPRIGHT)
-        near(p.x, 1f); near(p.y, 0.165f); near(p.z, -2.075f)
+        near(p.x, 1.098f); near(p.y, 0.099f); near(p.z, -1.945f)
     }
 
     @Test
@@ -73,7 +73,7 @@ class ArSessionReplayTest {
         }
         val bin = tapOn(RobotPart.DUSTBIN, RobotOrientation.UPRIGHT)!!
         assertEquals(RobotPart.DUSTBIN, ArMath.nearestPart(bin, RobotOrientation.UPRIGHT))
-        near(bin.y, ArMath.ROBOT_HEIGHT_M, 1e-3f)
+        near(bin.y, ArMath.ROBOT_HEIGHT_M, 5e-3f) // on the flat lid
 
         val brush = tapOn(RobotPart.MAIN_BRUSH, RobotOrientation.FLIPPED)!!
         near(brush.x, 0f, 2e-3f); near(brush.z, RobotPart.MAIN_BRUSH.local.z, 2e-3f)

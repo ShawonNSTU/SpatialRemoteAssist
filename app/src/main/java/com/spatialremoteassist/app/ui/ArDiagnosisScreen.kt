@@ -208,10 +208,11 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     )
                     if (overlay.tracking == TrackingUi.SEARCHING) {
                         ScanReticle(found = overlay.hint?.contains("found") == true)
+                        ScanSteps(overlay.scanStep, overlay.floorProgress, overlay.robotProgress, Modifier.align(Alignment.TopCenter).padding(top = 130.dp))
                         overlay.debug?.let { d ->
                             Text(
                                 d, color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp,
-                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 128.dp, start = 24.dp, end = 24.dp)
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = with(androidx.compose.ui.platform.LocalDensity.current) { sheetPx.toDp() } + 10.dp, start = 24.dp, end = 24.dp)
                                     .clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
@@ -764,6 +765,42 @@ private fun ScanReticle(found: Boolean) {
                 androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Palette.Accent.copy(alpha = 0.7f), Color.Transparent), left, left + side),
                 o(left + 8f, y), o(left + side - 8f, y), 3f,
             )
+        }
+    }
+}
+
+/** The two scanning steps, with progress: 1 floor, 2 robot. */
+@Composable
+private fun ScanSteps(step: Int, floor: Float, robot: Float, modifier: Modifier = Modifier) {
+    Row(
+        modifier.clip(RoundedCornerShape(18.dp)).background(Palette.Scrim).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ScanStep(1, "Scan floor", done = step >= 2, active = step <= 1, progress = floor)
+        Box(Modifier.width(22.dp).height(2.dp).background(if (step >= 2) Palette.Accent else Palette.Line))
+        ScanStep(2, "Scan robot", done = false, active = step == 2, progress = robot)
+    }
+}
+
+@Composable
+private fun ScanStep(n: Int, label: String, done: Boolean, active: Boolean, progress: Float) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            Modifier.size(24.dp).clip(CircleShape)
+                .background(if (done) Palette.Accent else if (active) Palette.Accent.copy(alpha = 0.25f) else Palette.Card),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(if (done) "✓" else "$n", color = if (done) Palette.OnAccent else Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+        }
+        Column {
+            Text(label, color = if (active || done) Palette.Text else Palette.Muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            if (active) {
+                val p by androidx.compose.animation.core.animateFloatAsState(progress.coerceIn(0f, 1f), label = "scan")
+                Box(Modifier.padding(top = 4.dp).width(84.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Palette.Line)) {
+                    Box(Modifier.fillMaxWidth(p.coerceAtLeast(0.06f)).height(3.dp).background(Palette.Accent))
+                }
+            }
         }
     }
 }

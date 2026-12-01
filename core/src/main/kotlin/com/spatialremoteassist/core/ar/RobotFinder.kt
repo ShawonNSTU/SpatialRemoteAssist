@@ -24,7 +24,10 @@ data class RobotSpec(
     val turretBackM: Float,
 ) {
     companion object {
-        val POWERBOT = RobotSpec("Samsung POWERbot", radiusM = 0.18f, topHeightM = 0.091f, turretHeightM = 0.165f, turretBackM = 0.12f)
+        /** Samsung POWERbot VR7000: D-shaped, the round back 34 cm across, 9.7 cm tall, flat lid. */
+        val POWERBOT = RobotSpec("POWERbot", radiusM = 0.17f, topHeightM = 0.097f, turretHeightM = 0.097f, turretBackM = 0f)
+        /** A round robot with a raised bin at the back (front can be told from the bin). */
+        val ROUND_WITH_TURRET = RobotSpec("Round robot", radiusM = 0.18f, topHeightM = 0.091f, turretHeightM = 0.165f, turretBackM = 0.12f)
     }
 }
 
@@ -231,7 +234,7 @@ object RobotFinder {
             }
             if (raisedAll) long++
         }
-        if (long > 6) { trace?.invoke("reject %.2f,%.2f: extends past the rim in %d/24 directions".format(px, pz, long)); return null }
+        if (long > 10) { trace?.invoke("reject %.2f,%.2f: extends past the rim in %d/24 directions".format(px, pz, long)); return null }
         // No floor edge inside the rim: the robot's top is whole (a box corner's edge cuts through).
         // (Only real floor counts: the turret's shadow on the top is not floor.)
         val inner = boundary.count { c ->
@@ -258,6 +261,7 @@ object RobotFinder {
 
     /** The raised turret (dust bin) is behind the centre: its direction gives the front. */
     private fun turretYaw(px: Float, pz: Float, spec: RobotSpec, raised: Map<Long, Float>): Float? {
+        if (spec.turretHeightM - spec.topHeightM < 0.02f) return null // flat lid: no turret to read
         val inside = raised.filter { (k, _) -> hypot((cx(k) + 0.5f) * CELL_M - px, (cz(k) + 0.5f) * CELL_M - pz) < spec.radiusM * 0.85f }
         if (inside.size < 20) return null
         val hs = inside.values.sorted()

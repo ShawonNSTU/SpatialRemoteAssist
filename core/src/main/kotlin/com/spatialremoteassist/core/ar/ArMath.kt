@@ -12,7 +12,7 @@ data class ScreenPoint(val x: Float, val y: Float, val visible: Boolean)
  */
 object ArMath {
     /** Top of the dust bin: when the robot is turned over it rests on it. */
-    const val ROBOT_HEIGHT_M = 0.165f
+    const val ROBOT_HEIGHT_M = 0.1f
 
     fun multiplyPoint(m: FloatArray, p: Vec3): FloatArray {
         val x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]
@@ -101,7 +101,7 @@ object ArMath {
     }
 
     /** Top face of the robot body and of the dust bin, in the robot's frame. */
-    const val BODY_TOP_M = 0.091f
+    const val BODY_TOP_M = 0.097f
     const val BODY_RADIUS_M = 0.18f
     private val BIN_X = -0.078f..0.078f
     private val BIN_Z = -0.168f..-0.07f
