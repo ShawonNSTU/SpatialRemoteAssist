@@ -297,7 +297,8 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
                 if (m is SessionMessage.StepSync && _role.value == Role.OWNER_PHONE) {
                     _fix.value?.let { f -> if (f.state.value.procedure.id == m.procedureId && f.state.value.stepIndex != m.stepIndex) f.goTo(m.stepIndex) }
                 }
-                onSessionMessage(e)
+                // One bad message must never take the app down.
+                runCatching { onSessionMessage(e) }.onFailure { android.util.Log.e("Session", "Couldn't handle ${e.message::class.simpleName}", it) }
             }
         }
         viewModelScope.launch {
@@ -344,31 +345,39 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
                     m.kind == RtcKind.HANGUP -> if (_call.value?.remoteId == e.from) endCall(notify = false)
                     _role.value == Role.EXPERT && m.kind == RtcKind.OFFER -> {
                         endCall(notify = false)
-                        newCall(e.from, sender = false).onSignal(m)
+                        newCall(e.from, sender = false)?.let { c -> runCatching { c.onSignal(m) }.onFailure { onCallError(it) } }
                     }
-                    _call.value?.remoteId == e.from -> _call.value?.onSignal(m)
+                    _call.value?.remoteId == e.from -> runCatching { _call.value?.onSignal(m) }.onFailure { onCallError(it) }
                 }
             }
             else -> Unit
         }
     }
 
-    private fun newCall(remoteId: String, sender: Boolean): LiveCall {
+    /** Starts the video call; a failure is reported, never allowed to close the app. */
+    private fun newCall(remoteId: String, sender: Boolean): LiveCall? = try {
         val ctx = getApplication<Application>()
         val mic = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val call = LiveCall(ctx, remoteId, sender, withAudio = mic, signal = { s -> _session.value?.send(s) })
-        _call.value = call
-        return call
+        LiveCall(ctx, remoteId, sender, withAudio = mic, signal = { s -> _session.value?.send(s) }).also { _call.value = it }
+    } catch (t: Throwable) {
+        android.util.Log.e("LiveCall", "Video call failed to start", t)
+        _error.value = "Live video couldn't start: ${t.message ?: t.javaClass.simpleName}. Marks and voice-free guidance still work."
+        null
     }
 
     private fun callExpert(expertId: String) {
         if (_call.value?.remoteId == expertId && _call.value?.state?.value != CallState.ENDED) return
         endCall(notify = false)
-        newCall(expertId, sender = true).start()
+        newCall(expertId, sender = true)?.let { c -> runCatching { c.start() }.onFailure { onCallError(it) } }
+    }
+
+    private fun onCallError(t: Throwable) {
+        android.util.Log.e("LiveCall", "Video call error", t)
+        _error.value = "Live video problem: ${t.message ?: t.javaClass.simpleName}"
     }
 
     private fun endCall(notify: Boolean) {
-        _call.value?.close(notify)
+        runCatching { _call.value?.close(notify) }
         _call.value = null
     }
 

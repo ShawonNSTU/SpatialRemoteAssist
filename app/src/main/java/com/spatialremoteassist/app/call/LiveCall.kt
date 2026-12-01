@@ -89,6 +89,12 @@ class LiveCall(
     private val _overlay = MutableStateFlow<OverlayPacket?>(null)
     val overlay: StateFlow<OverlayPacket?> = _overlay.asStateFlow()
 
+    // Declared before init {}, which mutes the mic: Kotlin initialises properties in order.
+    private val _muted = MutableStateFlow(true)
+    /** Starts muted: in a same-room demo two phones on speaker would howl. */
+    val muted: StateFlow<Boolean> = _muted.asStateFlow()
+    val hasAudio: Boolean get() = audioTrack != null
+
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
     private var audioSource: AudioSource? = null
@@ -141,11 +147,6 @@ class LiveCall(
         if (withAudio) useSpeakerphone(true)
         setMuted(true)
     }
-
-    private val _muted = MutableStateFlow(true)
-    /** Starts muted: in a same-room demo two phones on speaker would howl. */
-    val muted: StateFlow<Boolean> = _muted.asStateFlow()
-    val hasAudio: Boolean get() = audioTrack != null
 
     fun setMuted(muted: Boolean) {
         _muted.value = muted
@@ -200,6 +201,7 @@ class LiveCall(
         val copy = ByteBuffer.allocateDirect(rgba.remaining()).put(rgba).also { it.flip() }
         worker.execute {
             try {
+                if (videoSource == null) return@execute
                 val i420 = JavaI420Buffer.allocate(width, height)
                 YuvHelper.ABGRToI420(
                     copy, width * 4,
@@ -209,6 +211,9 @@ class LiveCall(
                 val frame = VideoFrame(i420, 0, timestampNs)
                 observer.onFrameCaptured(frame)
                 frame.release()
+            } catch (t: Throwable) {
+                // A dropped frame is fine; a crash on this thread would close the app.
+                android.util.Log.w("LiveCall", "Frame dropped", t)
             } finally {
                 converting.set(false)
             }

@@ -228,7 +228,11 @@ class ArRenderer(
             // The expert saw the video a moment ago: use the camera pose from then.
             val pose = poses[r.frameId - 1] ?: poses[r.frameId] ?: CameraPose(view, projection)
             val homePose = a?.let { FloatArray(16).also { m -> it.pose.toMatrix(m, 0) } }
-            pinSketch(frame, r, pose, homePose)
+            // A drawing that can't be placed is reported, never allowed to stop the AR view.
+            runCatching { pinSketch(frame, r, pose, homePose) }.onFailure {
+                android.util.Log.e("ArRenderer", "Couldn't pin drawing", it)
+                onSketchMissed?.invoke()
+            }
         }
 
         if (a == null) {
@@ -372,19 +376,44 @@ class ArRenderer(
                 }
         }
         val first = hit(rays[0])
+        val (o0, d0) = rays[0]
         val anchor: Anchor
         val surface: String
-        if (first != null) {
-            anchor = first.createAnchor()
-            surface = describe(first, frame.camera.pose.ty())
-        } else {
-            // Nothing recognised there yet: fall back to the floor the robot stands on.
-            val floor = home ?: run { onSketchMissed?.invoke(); return }
-            val (o, d) = Sketching.rayToLocal(rays[0].first, rays[0].second, floor) ?: return
-            val local = Sketching.hitLocalSurface(o, d) ?: run { onSketchMissed?.invoke(); return }
-            val w = ArMath.multiplyPoint(floor, local)
-            anchor = session.createAnchor(Pose.makeTranslation(w[0], w[1], w[2]))
-            surface = "the floor"
+        when {
+            // 1. A recognised surface: floor, table, wall, or an object (depth).
+            first != null -> {
+                anchor = first.createAnchor()
+                surface = describe(first, frame.camera.pose.ty())
+            }
+            else -> {
+                // 2. Any tracked point there (glossy or dark surfaces give few), facing the camera.
+                val loose = runCatching { frame.hitTest(floatArrayOf(o0.x, o0.y, o0.z), 0, floatArrayOf(d0.x, d0.y, d0.z), 0) }
+                    .getOrNull()?.firstOrNull { it.trackable is Point }
+                // 3. The floor, extended beyond the part ARCore has mapped so far.
+                val floorY = session.getAllTrackables(Plane::class.java)
+                    .filter { it.trackingState == TrackingState.TRACKING && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
+                    .minByOrNull { it.centerPose.ty() }?.centerPose?.ty()
+                    ?: home?.let { it[13] }
+                val onFloor = floorY?.let { Sketching.hitHorizontal(o0, d0, it) }
+                when {
+                    loose != null -> {
+                        val p = loose.hitPose
+                        anchor = session.createAnchor(Pose(floatArrayOf(p.tx(), p.ty(), p.tz()), Sketching.quatFromUp(d0 * -1f)))
+                        surface = "the robot or an object"
+                    }
+                    onFloor != null -> {
+                        anchor = session.createAnchor(Pose.makeTranslation(onFloor.x, onFloor.y, onFloor.z))
+                        surface = "the floor"
+                    }
+                    else -> {
+                        // 4. Estimated position along the line of sight (about where the robot is).
+                        val dist = home?.let { Vec3(it[12], it[13], it[14]) }?.let { (it - o0).length() }?.coerceIn(0.4f, 3f) ?: 1.2f
+                        val (spot, q) = Sketching.estimatedSpot(o0, d0, dist)
+                        anchor = session.createAnchor(Pose(floatArrayOf(spot.x, spot.y, spot.z), q))
+                        surface = "an estimated spot"
+                    }
+                }
+            }
         }
         val anchorMatrix = FloatArray(16).also { anchor.pose.toMatrix(it, 0) }
         val worldHits = HashMap<Int, Vec3>()

@@ -151,6 +151,34 @@ object Sketching {
         }
     }
 
+    /** Quaternion (x, y, z, w) turning +Y onto the unit vector [n]: a surface frame whose normal is [n]. */
+    fun quatFromUp(n: Vec3): FloatArray {
+        val len = n.length().takeIf { it > 1e-6f } ?: return floatArrayOf(0f, 0f, 0f, 1f)
+        val u = n * (1f / len)
+        val dot = u.y // dot((0,1,0), u)
+        if (dot > 0.99999f) return floatArrayOf(0f, 0f, 0f, 1f)
+        if (dot < -0.99999f) return floatArrayOf(1f, 0f, 0f, 0f) // 180° about X
+        // axis = (0,1,0) x u = (u.z, 0, -u.x); q = (axis, 1 + dot) normalised
+        val q = floatArrayOf(u.z, 0f, -u.x, 1f + dot)
+        val m = kotlin.math.sqrt(q[0] * q[0] + q[2] * q[2] + q[3] * q[3])
+        return floatArrayOf(q[0] / m, 0f, q[2] / m, q[3] / m)
+    }
+
+    /**
+     * Last-resort spot for a drawing when the phone recognises no surface there (e.g. a glossy black
+     * robot top): a point along the ray at an estimated distance, facing the camera.
+     */
+    fun estimatedSpot(origin: Vec3, dir: Vec3, distance: Float): Pair<Vec3, FloatArray> =
+        (origin + dir * distance) to quatFromUp(dir * -1f)
+
+    /** Where a world ray meets the horizontal plane y = [planeY] (an infinite floor), within [maxDistance]. */
+    fun hitHorizontal(origin: Vec3, dir: Vec3, planeY: Float, maxDistance: Float = 4f): Vec3? {
+        if (dir.y >= -1e-6f) return null
+        val t = (planeY - origin.y) / dir.y
+        if (t < 0f || t > maxDistance) return null
+        return origin + dir * t
+    }
+
     fun circle(centre: Vec3, radius: Float, segments: Int = 48): List<Vec3> = (0..segments).map { i ->
         val a = 2 * PI * i / segments
         Vec3(centre.x + radius * cos(a).toFloat(), centre.y, centre.z + radius * sin(a).toFloat())

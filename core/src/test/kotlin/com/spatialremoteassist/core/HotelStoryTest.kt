@@ -166,6 +166,22 @@ class HotelStoryTest {
     }
 
     @Test
+    fun `a drawing with no recognised surface still lands, facing the camera`() {
+        val origin = Vec3(0f, 1.4f, 0f)
+        val dir = Vec3(0f, -0.6f, 0.8f)
+        val (spot, q) = Sketching.estimatedSpot(origin, dir, 1f)
+        assertTrue(abs(spot.y - 0.8f) < 1e-4f && abs(spot.z - 0.8f) < 1e-4f)
+        // The rotation maps +Y onto the direction back towards the camera.
+        val (x, y, z, w) = q.toList()
+        val ry = Vec3(2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w))
+        assertTrue(abs(ry.x - 0f) < 1e-4f && abs(ry.y - 0.6f) < 1e-4f && abs(ry.z + 0.8f) < 1e-4f, "normal $ry")
+        // Floor fallback: an infinite plane at the floor height.
+        val floor = assertNotNull(Sketching.hitHorizontal(origin, Vec3(0f, -0.8f, 0.6f), 0f))
+        assertTrue(abs(floor.z - 1.05f) < 1e-3f)
+        assertNull(Sketching.hitHorizontal(origin, Vec3(0f, 0.1f, 1f), 0f))
+    }
+
+    @Test
     fun `sketches are shared, undone and cleared through the session`() {
         val sk = Sketch("s1", "expert", SketchKind.CIRCLE, Sketching.circle(Vec3(0f, 0f, 0.5f), 0.2f), 0xFFFF4D4DL)
         val e = SessionCodec.decode(SessionCodec.encode(Envelope("phone", 1, SessionMessage.SketchPlaced(sk))))
