@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -351,7 +352,13 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         }
                     }
                 }
-                if (f == null) DiagnosisSheet(vm, diagnosis, sessionActive = session != null)
+                val shared by vm.guidance.collectAsState()
+                val expertOnline by vm.expertOnline.collectAsState()
+                val g = shared
+                if (session != null && g != null && g.procedureId != null && g.status != null && g.status != com.spatialremoteassist.core.session.GuideStatus.STOPPED) {
+                    // The expert leads: their pushed step, confirmed here.
+                    ExpertGuideSheet(vm, g, expertOnline)
+                } else if (f == null) DiagnosisSheet(vm, diagnosis, sessionActive = session != null, expertLeads = session != null && expertOnline)
                 else FixSheet(vm, f)
             }
         }
@@ -617,7 +624,7 @@ private fun cueText(cue: ArCue, part: RobotPart) = when (cue) {
 }
 
 @Composable
-private fun DiagnosisSheet(vm: AssistViewModel, d: Diagnosis?, sessionActive: Boolean) {
+private fun DiagnosisSheet(vm: AssistViewModel, d: Diagnosis?, sessionActive: Boolean, expertLeads: Boolean = false) {
     val sound by vm.sound.collectAsState()
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) vm.runSoundCheck() }
     val callMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -650,7 +657,8 @@ private fun DiagnosisSheet(vm: AssistViewModel, d: Diagnosis?, sessionActive: Bo
             StatTile("Tools", "None", Modifier.weight(1f), icon = Icons.Filled.Build)
             StatTile("AI", "${primary.percent}%", Modifier.weight(1f), valueColor = Palette.Accent, icon = Icons.Filled.Star)
         }
-        if (primary.cause.procedureId != null) PrimaryButton("Start guided fix", vm::startGuidedFix, Modifier.fillMaxWidth(), icon = Icons.Filled.PlayArrow)
+        if (expertLeads) Text("The expert will send you the repair steps one by one.", color = Palette.Accent, fontSize = 13.sp)
+        else if (primary.cause.procedureId != null) PrimaryButton("Start guided fix", vm::startGuidedFix, Modifier.fillMaxWidth(), icon = Icons.Filled.PlayArrow)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         val soundText = when (val s = sound) {
@@ -963,5 +971,81 @@ private fun GuideHand(g: com.spatialremoteassist.app.ar.GuideCue) {
                 .offset { androidx.compose.ui.unit.IntOffset((x - with(density) { 20.dp.toPx() }).toInt(), (y - with(density) { 44.dp.toPx() }).toInt()) }
                 .scale(if (pressed) 0.88f else 1f),
         )
+    }
+}
+
+/**
+ * The technician's side of expert-led guidance: the step the expert pushed (accept or not), then
+ * the step itself with Done / Need help, then waiting for the expert's (or the robot's) confirmation.
+ * If the expert drops out, everything waits until they are back.
+ */
+@Composable
+private fun ExpertGuideSheet(vm: AssistViewModel, g: com.spatialremoteassist.core.session.GuidanceState, expertOnline: Boolean) {
+    val procedure = g.procedureId?.let { com.spatialremoteassist.core.guide.RepairProcedures.byId(it) } ?: return
+    val step = procedure.steps.getOrNull(g.stepIndex) ?: return
+    val sending by vm.guideSending.collectAsState()
+    val noResponse by vm.guideNoResponse.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(procedure.title.uppercase(), color = Palette.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f))
+        Text("Step ${g.stepIndex + 1} of ${procedure.steps.size}", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        procedure.steps.indices.forEach { i ->
+            val color = when {
+                i in g.confirmedSteps -> Palette.Accent
+                i == g.stepIndex -> Palette.Warn
+                else -> Color(0x1AFFFFFF)
+            }
+            Box(Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(color))
+        }
+    }
+    if (!expertOnline) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.FaultBg).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = Palette.FaultSoft, strokeWidth = 2.dp)
+            Text("Waiting for the expert to reconnect… The steps continue when they're back.", color = Palette.FaultSoft, fontSize = 13.sp)
+        }
+    }
+    val canAct = expertOnline && !sending
+    when (g.status) {
+        com.spatialremoteassist.core.session.GuideStatus.PUSHED -> {
+            Text("Expert asks you to:", color = Palette.Muted, fontSize = 13.sp)
+            Text(step.title, color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            Text(step.instruction, color = Palette.Muted, fontSize = 14.sp, lineHeight = 21.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Not now", vm::declineStep, Modifier.weight(1f), enabled = canAct)
+                PrimaryButton("Accept", vm::acceptStep, Modifier.weight(2f), enabled = canAct, icon = Icons.Filled.PlayArrow)
+            }
+        }
+        com.spatialremoteassist.core.session.GuideStatus.DECLINED -> Text("You declined this step. The expert can send it again.", color = Palette.Muted, fontSize = 14.sp)
+        com.spatialremoteassist.core.session.GuideStatus.IN_PROGRESS, com.spatialremoteassist.core.session.GuideStatus.NEEDS_HELP, com.spatialremoteassist.core.session.GuideStatus.CHECK_FAILED -> {
+            Text(step.title, color = Palette.Text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            Text(step.instruction, color = Palette.Muted, fontSize = 14.sp, lineHeight = 21.sp)
+            if (step.motions.isNotEmpty()) Text("AR shows: " + step.motions.joinToString(" → ") { it.label }, color = Palette.Accent, fontSize = 12.sp)
+            step.caution?.let { Text("⚠ $it", color = Palette.Warn, fontSize = 12.sp) }
+            if (g.status == com.spatialremoteassist.core.session.GuideStatus.NEEDS_HELP) Text("You asked the expert for help. They'll guide you on the call.", color = Palette.Warn, fontSize = 13.sp)
+            if (g.status == com.spatialremoteassist.core.session.GuideStatus.CHECK_FAILED) Text("The robot's check failed${g.detail?.let { ": $it" } ?: ""}. Try the step again, then tap Done.", color = Palette.FaultSoft, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Need help", vm::stepNeedHelp, Modifier.weight(1f), enabled = canAct && g.status != com.spatialremoteassist.core.session.GuideStatus.NEEDS_HELP)
+                PrimaryButton("Done", vm::stepDone, Modifier.weight(2f), enabled = canAct, icon = Icons.Filled.Check)
+            }
+            if (step.source.isNotBlank()) Text("Source: ${step.source}", color = Palette.Faint, fontSize = 11.sp)
+        }
+        com.spatialremoteassist.core.session.GuideStatus.DONE -> WaitingRow("Waiting for the expert to confirm “${step.title}”…")
+        com.spatialremoteassist.core.session.GuideStatus.CHECKING -> WaitingRow("The robot is checking the fix…")
+        com.spatialremoteassist.core.session.GuideStatus.CONFIRMED -> Text("✓ Confirmed: ${step.title}. Waiting for the expert's next step.", color = Palette.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        else -> Unit
+    }
+    if (sending) Text("Sending…", color = Palette.Faint, fontSize = 12.sp)
+    if (noResponse) Text("No answer from the session yet. Check the connection, then try again.", color = Palette.FaultSoft, fontSize = 12.sp)
+}
+
+@Composable
+private fun WaitingRow(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CircularProgressIndicator(Modifier.size(18.dp), color = Palette.Accent, strokeWidth = 2.dp)
+        Text(text, color = Palette.Text, fontSize = 14.sp)
     }
 }

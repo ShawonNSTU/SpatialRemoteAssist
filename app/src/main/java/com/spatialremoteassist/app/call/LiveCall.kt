@@ -128,6 +128,8 @@ class LiveCall(
                 _state.value = when (state) {
                     PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> CallState.LIVE
                     PeerConnection.IceConnectionState.FAILED, PeerConnection.IceConnectionState.CLOSED -> CallState.ENDED
+                    // Link lost (screen-off, Wi-Fi hiccup): not live; the phone restarts the call if it stays lost.
+                    PeerConnection.IceConnectionState.DISCONNECTED -> CallState.CONNECTING
                     else -> _state.value
                 }
             }

@@ -67,7 +67,8 @@ class RelayApi(private val client: OkHttpClient, private val baseWsUrl: String =
     fun connect(code: String, me: Participant): SessionClient = connect(baseWsUrl, code, me)
 }
 
-enum class Connection { CONNECTING, CONNECTED, DISCONNECTED }
+/** RECONNECTING: the link dropped (screen off, Wi-Fi hiccup) and is being restored automatically. */
+enum class Connection { CONNECTING, CONNECTED, RECONNECTING, DISCONNECTED }
 
 /**
  * One device's link to a session room. Local messages are applied to [state] at once
@@ -90,63 +91,116 @@ class SessionClient(
     private val _incoming = MutableSharedFlow<Envelope>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val incoming: SharedFlow<Envelope> = _incoming.asSharedFlow()
 
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
     private val lock = Any()
     private val pending = ArrayList<String>()
     private var joined = false
+    @Volatile private var closedByUs = false
+    private var attempt = 0
+    private val reconnector = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "session-reconnect").apply { isDaemon = true } }
+    private var retry: java.util.concurrent.ScheduledFuture<*>? = null
+    /** While true a dropped link waits for [reconnectNow] (like a phone with its screen off). */
+    @Volatile private var holdReconnect = false
+
+    /** Test hook: the network drops as when the screen goes off; nothing reconnects until [reconnectNow]. */
+    @androidx.annotation.VisibleForTesting
+    fun simulateNetworkLoss() {
+        holdReconnect = true
+        socket?.cancel()
+    }
 
     fun open() {
-        _connection.value = Connection.CONNECTING
+        closedByUs = false
+        attempt = 0
+        connect()
+    }
+
+    /** Reconnects at once if the link is down (e.g. the app came back from screen-off). */
+    fun reconnectNow() {
+        holdReconnect = false
+        if (closedByUs || _connection.value == Connection.CONNECTED || _connection.value == Connection.CONNECTING) return
+        retry?.cancel(false)
+        connect()
+    }
+
+    private fun connect() {
+        _connection.value = if (attempt == 0) Connection.CONNECTING else Connection.RECONNECTING
         synchronized(lock) { joined = false }
         socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== socket) return
                 synchronized(lock) {
-                    // The relay needs the join first; anything sent while connecting follows it.
+                    // The host needs the join first (same identity as before, so a reconnect
+                    // replaces the old link and gets the full current state); queued sends follow.
                     webSocket.send(SessionCodec.encode(Envelope(me.id, clock(), SessionMessage.Join(me))))
                     pending.forEach { webSocket.send(it) }
                     pending.clear()
                     joined = true
                 }
+                attempt = 0
+                _closeReason.value = null
                 _connection.value = Connection.CONNECTED
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== socket) return
                 val e = runCatching { SessionCodec.decode(text) }.getOrNull() ?: return
                 _state.update { it.apply(e) }
                 _incoming.tryEmit(e)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                // The other side is closing (e.g. "No session with that code"): finish the handshake.
-                if (reason.isNotBlank()) _closeReason.value = reason
                 webSocket.close(1000, null)
-                _connection.value = Connection.DISCONNECTED
+                if (webSocket !== socket) return
+                if (reason.isNotBlank()) _closeReason.value = reason
+                dropped(final = isFinal(reason))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                _connection.value = Connection.DISCONNECTED
+                if (webSocket !== socket) return
+                dropped(final = isFinal(reason))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== socket) return
                 _closeReason.value = t.message ?: "Connection failed"
-                _connection.value = Connection.DISCONNECTED
+                dropped(final = false)
             }
         })
     }
 
+    /** A deliberate end (wrong code, session over) isn't retried; a dropped link is. */
+    private fun isFinal(reason: String) = reason.contains("No session") || reason.contains("6 digits") ||
+        reason.contains("ended", ignoreCase = true) || reason.contains("join first", ignoreCase = true)
+
+    private fun dropped(final: Boolean) {
+        synchronized(lock) { joined = false }
+        if (closedByUs || final) { _connection.value = Connection.DISCONNECTED; return }
+        _connection.value = Connection.RECONNECTING
+        if (holdReconnect) return
+        val delayMs = (1000L shl attempt.coerceAtMost(3)).coerceAtMost(10_000L)
+        attempt++
+        retry?.cancel(false)
+        retry = runCatching { reconnector.schedule({ if (!closedByUs) connect() }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
+    }
+
     fun send(message: SessionMessage) {
         val e = Envelope(me.id, clock(), message)
-        _state.update { it.apply(e) }
+        // Guidance commands are applied when the host echoes them back, in the host's order.
+        if (message !is SessionMessage.Guide) _state.update { it.apply(e) }
         val text = SessionCodec.encode(e)
         synchronized(lock) {
-            if (joined) socket?.send(text) else if (socket != null) pending += text
+            if (joined) socket?.send(text) else pending += text
         }
     }
 
     fun close() {
+        closedByUs = true
+        retry?.cancel(false)
         synchronized(lock) { joined = false; pending.clear() }
         socket?.close(1000, "bye")
         socket = null
         _connection.value = Connection.DISCONNECTED
+        reconnector.shutdownNow()
     }
 }

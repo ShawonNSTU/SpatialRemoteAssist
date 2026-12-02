@@ -34,8 +34,11 @@ class Room(val code: String, private val clock: () -> Long = System::currentTime
 
     fun relay(e: Envelope) = synchronized(lock) {
         if (e.message is SessionMessage.Join || e.message is SessionMessage.Sync) return
-        state = state.apply(e)
-        broadcastLocked(e, except = e.from)
+        // Guidance commands are stamped with the host's clock and echoed to the sender too, so
+        // every device applies them in the same order (the sender doesn't apply them itself).
+        val stamped = if (e.message is SessionMessage.Guide) e.copy(sentAtMs = clock()) else e
+        state = state.apply(stamped)
+        broadcastLocked(stamped, except = if (e.message is SessionMessage.Guide) "" else e.from)
     }
 
     /** Returns true when the room is now empty. */

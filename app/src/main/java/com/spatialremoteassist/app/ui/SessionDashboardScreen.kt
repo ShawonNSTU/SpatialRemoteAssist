@@ -112,7 +112,8 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
                 Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp)).background(Color(0xFF0B1015))
                     .border(1.dp, Palette.Line, RoundedCornerShape(28.dp)),
             ) {
-                if (liveCall != null && !showRobotView) {
+                val videoGeneration by vm.videoGeneration.collectAsState()
+                if (liveCall != null && !showRobotView) androidx.compose.runtime.key(liveCall, videoGeneration) {
                     LiveVideoPanel(
                         liveCall, tool, penColor,
                         onTag = { u, v -> vm.requestMark(u, v, markLabel) },
@@ -204,7 +205,7 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     MeterRow(c.cause.title, "${c.percent}%", c.probability, color)
                 }
             }
-            state?.step?.let { step ->
+            state?.step?.takeIf { state.guidance.procedureId == null }?.let { step ->
                 val procedure = RepairProcedures.byId(step.procedureId)
                 SectionCard("Technician's progress") {
                     if (procedure != null) {
@@ -219,22 +220,7 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            if (isExpert) SectionCard("Guide the technician in AR") {
-                // The diagnosis's repair, plus one for each part the expert marked on the video.
-                val options = buildList {
-                    diagnosis?.primary?.cause?.procedureId?.let { add(it to null) }
-                    state?.annotations.orEmpty().mapNotNull { a -> a.part?.let { p -> RepairProcedures.forPart(p)?.let { it.id to p } } }.forEach { add(it) }
-                }.distinctBy { it.first }
-                if (options.isEmpty()) Text("Tap a part on the video to mark it, then send the steps.", color = Palette.Muted, fontSize = 13.sp)
-                options.forEach { (id, part) ->
-                    val procedure = RepairProcedures.byId(id) ?: return@forEach
-                    val active = state?.step?.let { it.procedureId == id && it.status != FixStatus.DONE } == true
-                    SecondaryButton(
-                        (if (active) "Guiding: " else "Show how: ") + procedure.title + (part?.let { " (${it.displayName})" } ?: "") + " · ${procedure.steps.size} steps",
-                        { vm.sendGuide(id, part) }, Modifier.fillMaxWidth(), enabled = !active,
-                    )
-                }
-            }
+            if (isExpert) SectionCard("Guide the technician") { ExpertGuidePanel(vm, state, diagnosis) }
             if (isExpert) SectionCard("Expert actions") {
                 val part = diagnosis?.primary?.cause?.part ?: RobotPart.MAIN_BRUSH
                 PrimaryButton("Run ${part.displayName.lowercase()} self-test", { vm.expertRequest(ExpertAction.RUN_SELF_TEST, part) }, Modifier.fillMaxWidth())
@@ -344,4 +330,90 @@ private fun DrawToolbar(
 private fun elapsed(start: Long): String {
     val s = ((System.currentTimeMillis() - start) / 1000).coerceAtLeast(0)
     return "%d:%02d".format(s / 60, s % 60)
+}
+
+/**
+ * The expert leads the repair: picks the procedure, sends one step at a time, sees the technician
+ * accept and finish it (with the AR showing them how), confirms it, and sends the next.
+ */
+@Composable
+private fun ExpertGuidePanel(vm: AssistViewModel, state: com.spatialremoteassist.core.session.SessionState?, diagnosis: com.spatialremoteassist.core.diagnosis.Diagnosis?) {
+    val g = state?.guidance ?: com.spatialremoteassist.core.session.GuidanceState()
+    val sending by vm.guideSending.collectAsState()
+    val noResponse by vm.guideNoResponse.collectAsState()
+    val techOnline = state?.participants?.any { it.role == Role.OWNER_PHONE } == true
+    if (!techOnline) Text("Technician offline: waiting for them to reconnect.", color = Palette.FaultSoft, fontSize = 13.sp)
+    val procedure = g.procedureId?.let { RepairProcedures.byId(it) }
+    if (procedure == null || !g.active) {
+        // Choose what to guide: the diagnosis's repair, and one per part marked on the video.
+        val options = buildList {
+            diagnosis?.primary?.cause?.procedureId?.let { add(it to null) }
+            state?.annotations.orEmpty().mapNotNull { a -> a.part?.let { p -> RepairProcedures.forPart(p)?.let { it.id to p } } }.forEach { add(it) }
+        }.distinctBy { it.first }
+        if (g.status == com.spatialremoteassist.core.session.GuideStatus.STOPPED) Text("Guidance stopped.", color = Palette.Muted, fontSize = 13.sp)
+        if (options.isEmpty()) Text("Tap a part on the video to mark it, then send the steps.", color = Palette.Muted, fontSize = 13.sp)
+        options.forEach { (id, part) ->
+            val p = RepairProcedures.byId(id) ?: return@forEach
+            PrimaryButton("Start: ${p.title}" + (part?.let { " (${it.displayName})" } ?: "") + " · ${p.steps.size} steps",
+                { vm.pushStep(id, 0) }, Modifier.fillMaxWidth(), enabled = techOnline && !sending)
+        }
+    } else {
+        val step = procedure.steps.getOrNull(g.stepIndex)
+        Text("${procedure.title} · step ${g.stepIndex + 1} of ${procedure.steps.size}", color = Palette.Muted, fontSize = 13.sp)
+        procedure.steps.forEachIndexed { i, st ->
+            val (glyph, color) = when {
+                i == g.stepIndex -> "●" to Palette.Warn
+                i in g.confirmedSteps -> "✓" to Palette.Accent
+                else -> "○" to Palette.Faint
+            }
+            Text("$glyph  ${i + 1}. ${st.title}", color = if (i == g.stepIndex) Palette.Text else color, fontSize = 13.sp,
+                fontWeight = if (i == g.stepIndex) FontWeight.Bold else FontWeight.Normal)
+        }
+        val S = g.status
+        val statusText = when (S) {
+            com.spatialremoteassist.core.session.GuideStatus.PUSHED -> "Sent. Waiting for the technician to accept…"
+            com.spatialremoteassist.core.session.GuideStatus.DECLINED -> "The technician declined this step."
+            com.spatialremoteassist.core.session.GuideStatus.IN_PROGRESS -> "The technician is doing it" + (step?.motions?.takeIf { it.isNotEmpty() }?.let { " · AR shows: " + it.joinToString(" → ") { m -> m.label } } ?: "")
+            com.spatialremoteassist.core.session.GuideStatus.DONE -> "The technician says it's done. Check the video and confirm."
+            com.spatialremoteassist.core.session.GuideStatus.NEEDS_HELP -> "The technician needs help with this step."
+            com.spatialremoteassist.core.session.GuideStatus.CHECKING -> "The robot is checking the fix…"
+            com.spatialremoteassist.core.session.GuideStatus.CHECK_FAILED -> "The robot's check failed" + (g.detail?.let { ": $it" } ?: "")
+            com.spatialremoteassist.core.session.GuideStatus.CONFIRMED -> "Step confirmed ✓"
+            else -> ""
+        }
+        Text(statusText, color = when (S) {
+            com.spatialremoteassist.core.session.GuideStatus.NEEDS_HELP, com.spatialremoteassist.core.session.GuideStatus.CHECK_FAILED,
+            com.spatialremoteassist.core.session.GuideStatus.DECLINED -> Palette.FaultSoft
+            com.spatialremoteassist.core.session.GuideStatus.CONFIRMED -> Palette.Accent
+            else -> Palette.Text
+        }, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        val enabled = techOnline && !sending
+        when (S) {
+            com.spatialremoteassist.core.session.GuideStatus.DONE ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Repeat step", vm::repeatStep, Modifier.weight(1f), enabled = enabled)
+                    PrimaryButton("Confirm step", vm::confirmStep, Modifier.weight(1.4f), enabled = enabled)
+                }
+            com.spatialremoteassist.core.session.GuideStatus.NEEDS_HELP, com.spatialremoteassist.core.session.GuideStatus.CHECK_FAILED ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Repeat step", vm::repeatStep, Modifier.weight(1f), enabled = enabled)
+                    SecondaryButton("Confirm anyway", vm::confirmStep, Modifier.weight(1f), enabled = enabled)
+                }
+            com.spatialremoteassist.core.session.GuideStatus.DECLINED ->
+                PrimaryButton("Send again", vm::repeatStep, Modifier.fillMaxWidth(), enabled = enabled)
+            com.spatialremoteassist.core.session.GuideStatus.CONFIRMED -> {
+                val next = procedure.steps.getOrNull(g.stepIndex + 1)
+                if (next != null) PrimaryButton("Send next step: ${next.title}", vm::pushNextStep, Modifier.fillMaxWidth(), enabled = enabled)
+                else {
+                    Text("All steps done ✓", color = Palette.Accent, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    PrimaryButton("Finish", vm::stopGuidance, Modifier.fillMaxWidth(), enabled = enabled)
+                }
+            }
+            else -> Unit
+        }
+        if (S != com.spatialremoteassist.core.session.GuideStatus.CONFIRMED || procedure.steps.getOrNull(g.stepIndex + 1) != null)
+            SecondaryButton("Stop guidance", vm::stopGuidance, Modifier.fillMaxWidth(), enabled = !sending)
+    }
+    if (sending) Text("Sending…", color = Palette.Faint, fontSize = 12.sp)
+    if (noResponse) Text("No answer from the technician's phone yet. Check the connection, then try again.", color = Palette.FaultSoft, fontSize = 12.sp)
 }

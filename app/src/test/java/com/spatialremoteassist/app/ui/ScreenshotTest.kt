@@ -63,8 +63,16 @@ class ScreenshotTest {
         while (!cond() && t < maxMs) { pump(100); Thread.sleep(20); t += 120 }
     }
 
+    private var screen: androidx.compose.runtime.MutableState<(@androidx.compose.runtime.Composable () -> Unit)>? = null
+
+    /** Renders [content] (several shots in one test swap the screen shown). */
     private fun shoot(name: String, content: @androidx.compose.runtime.Composable () -> Unit) {
-        compose.setContent { AssistTheme { AppBackground(Modifier.fillMaxSize()) { content() } } }
+        val current = screen
+        if (current == null) {
+            val state = androidx.compose.runtime.mutableStateOf(content)
+            screen = state
+            compose.setContent { AssistTheme { AppBackground(Modifier.fillMaxSize()) { androidx.compose.runtime.key(state.value) { state.value() } } } }
+        } else current.value = content
         pump(2_500)
         compose.onRoot().captureRoboImage("build/screens/$name.png")
     }
@@ -122,16 +130,9 @@ class ScreenshotTest {
         tablet.leaveSession(); host.leaveSession()
     }
 
-    /**
-     * The core of remote assistance, end to end over a real local session: the expert marks a
-     * part on the live video, the technician is offered its steps, the expert sends the guide,
-     * the technician's AR runs the manual's procedure and the expert follows each step.
-     */
-    @Test
-    @Config(qualifiers = "w1280dp-h800dp-mdpi")
-    fun expertMarkSendsStepByStepGuidance() {
+    private fun techAndExpert(): Pair<AssistViewModel, AssistViewModel>? {
         val tech = vm()
-        assumeFalse(tech.isExpertApp)
+        if (tech.isExpertApp) return null
         waitFor { tech.snapshot.value != null }
         tech.startOwnerSession(asTablet = false, code = null)
         waitFor { tech.session.value?.connection == com.spatialremoteassist.app.net.Connection.CONNECTED }
@@ -139,25 +140,130 @@ class ScreenshotTest {
         val port = tech.session.value!!.port
         val expert = vm()
         expert.joinAsExpert(code, "Expert", manualAddress = "127.0.0.1:$port")
-        waitFor { expert.session.value?.state?.participants?.size == 2 }
+        waitFor { expert.session.value?.state?.participants?.size == 2 && tech.expertOnline.value }
+        return tech to expert
+    }
 
-        // The expert's tap lands on the dust bin (the AR turns the tap into this point on the robot).
-        tech.markOnRobot(com.spatialremoteassist.core.model.RobotPart.DUSTBIN.local, "Check the bin")
-        assertEquals(com.spatialremoteassist.core.model.RobotPart.DUSTBIN, tech.guideOffer.value)
-        waitFor { expert.session.value?.state?.annotations?.any { it.part == com.spatialremoteassist.core.model.RobotPart.DUSTBIN } == true }
+    private fun AssistViewModel.g() = guidance.value!!
 
-        expert.sendGuide("clean-filter", com.spatialremoteassist.core.model.RobotPart.DUSTBIN)
-        waitFor { tech.fix.value?.procedure?.id == "clean-filter" }
-        val first = tech.fix.value!!.step
-        assertEquals("Turn off the emergency switch", first.title)
-        assertTrue(first.motions.isNotEmpty())
+    /** Both devices hold exactly the same guidance (the host's copy is the truth). */
+    private fun assertSameView(tech: AssistViewModel, expert: AssistViewModel) {
+        waitFor { tech.guidance.value?.version == expert.guidance.value?.version }
+        val t = tech.g(); val e = expert.g()
+        assertEquals(t.version, e.version)
+        assertEquals(t.status, e.status)
+        assertEquals(t.stepIndex, e.stepIndex)
+        assertEquals(t.pushId, e.pushId)
+        assertEquals(t.confirmedSteps, e.confirmedSteps)
+    }
+
+    /**
+     * The core of remote assistance over a real local session: the expert marks the problem and
+     * sends one step at a time; the technician accepts it, the AR plays it, they report it done;
+     * the expert (or the robot's own check) confirms, then sends the next step.
+     */
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-mdpi")
+    fun expertPushesStepsTechnicianConfirms() {
+        val (tech, expert) = techAndExpert() ?: return assumeTrue(false)
+
+        // The expert's tap lands on the bumper. With an expert in the session, the technician
+        // isn't offered steps of their own: the expert leads.
+        tech.markOnRobot(com.spatialremoteassist.core.model.RobotPart.BUMPER.local, "Cable here")
         assertEquals(null, tech.guideOffer.value)
-        waitFor { expert.session.value?.state?.step?.procedureId == "clean-filter" }
+        waitFor { expert.session.value?.state?.annotations?.isNotEmpty() == true }
 
-        tech.completeStep()
-        waitFor { expert.session.value?.state?.step?.stepIndex == 1 && tech.fix.value?.stepIndex == 1 }
-        assertEquals("Take out the dustbin", tech.fix.value!!.step.title)
-        shoot("7-expert-guiding") { SessionDashboardScreen(expert) {} }
+        // Step 1: pushed, but nothing plays until the technician accepts.
+        expert.pushStep("clear-obstruction", 0)
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.PUSHED }
+        assertEquals(null, tech.fix.value)
+        shoot("7-technician-step-offer") { ArDiagnosisScreen(tech) {} }
+        tech.acceptStep()
+        waitFor { tech.fix.value != null && expert.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.IN_PROGRESS }
+        assertEquals("Inspect the marked area", tech.fix.value!!.step.title)
+        assertSameView(tech, expert)
+        val v = tech.g().version
+        tech.acceptStep() // a double tap is refused: nothing changes
+        pump(1_500)
+        assertEquals(com.spatialremoteassist.core.session.GuideStatus.IN_PROGRESS, tech.g().status)
+        assertEquals(v, tech.g().version)
+        tech.stepDone()
+        waitFor { expert.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.DONE }
+        shoot("8-expert-confirms-step") { SessionDashboardScreen(expert) {} }
+        expert.confirmStep()
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.CONFIRMED }
+        assertEquals(setOf(0), tech.g().confirmedSteps.toSet())
+
+        // Step 2: the technician says "Not now", the expert sends it again.
+        expert.pushNextStep()
+        waitFor { tech.guidance.value?.stepIndex == 1 && tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.PUSHED }
+        tech.declineStep()
+        waitFor { expert.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.DECLINED }
+        val declined = expert.g().pushId
+        expert.repeatStep()
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.PUSHED && tech.guidance.value?.pushId != declined }
+        tech.acceptStep()
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.IN_PROGRESS }
+        assertEquals("Remove the obstruction", tech.fix.value!!.step.title)
+        tech.stepNeedHelp()
+        waitFor { expert.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.NEEDS_HELP }
+        tech.stepDone()
+        waitFor { expert.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.DONE }
+        expert.confirmStep()
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.CONFIRMED }
+
+        // Step 3 the robot can check itself: restarting it confirms the fix, no expert tap needed.
+        expert.pushNextStep()
+        waitFor { tech.guidance.value?.stepIndex == 2 && tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.PUSHED }
+        tech.acceptStep()
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.IN_PROGRESS }
+        tech.stepDone()
+        waitFor(30_000) { expert.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.CONFIRMED && expert.guidance.value?.stepIndex == 2 }
+        assertEquals(com.spatialremoteassist.core.session.GuideStatus.CONFIRMED, expert.g().status)
+        assertEquals(setOf(0, 1, 2), expert.g().confirmedSteps.toSet())
+        assertSameView(tech, expert)
+        assertTrue(expert.g().log.any { it.text.contains("robot", ignoreCase = true) })
+        shoot("9-expert-all-steps-done") { SessionDashboardScreen(expert) {} }
+        expert.leaveSession(); tech.leaveSession()
+    }
+
+    /**
+     * The expert's phone goes to sleep mid-repair: the technician sees "waiting for the expert",
+     * can still finish the step they're on, and when the expert's screen comes back on their
+     * app rejoins by itself and shows the same state, ready to confirm.
+     */
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-mdpi")
+    fun expertScreenOffTechnicianWaitsThenResyncs() {
+        val (tech, expert) = techAndExpert() ?: return assumeTrue(false)
+        expert.pushStep("clear-obstruction", 0)
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.PUSHED }
+        tech.acceptStep()
+        waitFor { expert.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.IN_PROGRESS }
+
+        expert.simulateNetworkLoss()
+        waitFor { !tech.expertOnline.value }
+        assertTrue(!tech.expertOnline.value)
+        assertEquals(com.spatialremoteassist.app.net.Connection.RECONNECTING, expert.session.value?.connection)
+        // The technician finishes the step while the expert is away.
+        tech.stepDone()
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.DONE }
+        shoot("10-technician-waits-for-expert") { ArDiagnosisScreen(tech) {} }
+        pump(3_000)
+        assertEquals(com.spatialremoteassist.app.net.Connection.RECONNECTING, expert.session.value?.connection)
+
+        // Screen back on.
+        expert.onAppResumed()
+        waitFor { expert.session.value?.connection == com.spatialremoteassist.app.net.Connection.CONNECTED && tech.expertOnline.value }
+        assertTrue(tech.expertOnline.value)
+        waitFor { expert.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.DONE }
+        assertSameView(tech, expert)
+        assertEquals(null, expert.error.value)
+        expert.confirmStep()
+        waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.CONFIRMED }
+        expert.pushNextStep()
+        waitFor { tech.guidance.value?.stepIndex == 1 }
+        assertSameView(tech, expert)
         expert.leaveSession(); tech.leaveSession()
     }
 

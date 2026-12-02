@@ -155,6 +155,14 @@ sealed interface SessionMessage {
     @Serializable @SerialName("guideRequest")
     data class GuideRequest(val procedureId: String, val part: RobotPart? = null) : SessionMessage
 
+    /** Expert-led guidance (see [GuidanceState]); applied by every device in the host's order. */
+    @Serializable @SerialName("guide")
+    data class Guide(val command: GuideCommand) : SessionMessage
+
+    /** Expert asks the technician's phone to restart the video call (e.g. back from screen-off). */
+    @Serializable @SerialName("callRequest")
+    data object CallRequest : SessionMessage
+
     /** WebRTC call setup, delivered only to [to]. */
     @Serializable @SerialName("rtc")
     data class RtcSignal(
@@ -190,6 +198,7 @@ data class SessionState(
     val lastResult: SessionMessage.ActionResult? = null,
     val sketches: List<Sketch> = emptyList(),
     val report: ServiceReport? = null,
+    val guidance: GuidanceState = GuidanceState(),
 ) {
     fun apply(e: Envelope): SessionState = when (val m = e.message) {
         is SessionMessage.Join -> copy(participants = participants.filterNot { it.id == m.participant.id } + m.participant)
@@ -209,7 +218,8 @@ data class SessionState(
         is SessionMessage.ExpertRequest -> this
         is SessionMessage.ActionResult -> copy(lastResult = m)
         is SessionMessage.Chat -> copy(chat = (chat + ChatLine(e.from, m.text, e.sentAtMs)).takeLast(50))
-        is SessionMessage.MarkRequest, is SessionMessage.RtcSignal, is SessionMessage.GuideRequest -> this
+        is SessionMessage.MarkRequest, is SessionMessage.RtcSignal, is SessionMessage.GuideRequest, SessionMessage.CallRequest -> this
+        is SessionMessage.Guide -> copy(guidance = guidance.apply(m.command, participant(e.from)?.role, e.sentAtMs))
     }
 
     fun participant(id: String) = participants.firstOrNull { it.id == id }

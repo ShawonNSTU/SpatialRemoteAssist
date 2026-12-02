@@ -1,6 +1,8 @@
 package com.spatialremoteassist.app
 
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -37,6 +39,21 @@ class MainActivity : ComponentActivity() {
         CrashLog.install(applicationContext)
         val lastCrash = CrashLog.pending()
         enableEdgeToEdge()
+        // Coming back after the screen was off: rejoin the session and bring the live video back.
+        lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            private var stopped = false
+            override fun onStop(owner: androidx.lifecycle.LifecycleOwner) { stopped = true }
+            override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                if (stopped) { stopped = false; vm.onAppResumed() }
+            }
+        })
+        // Keep the screen on while in a session, so the call isn't dropped mid-repair.
+        lifecycleScope.launch {
+            vm.session.collect { s ->
+                if (s != null) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
         setContent {
             AssistTheme {
                 var screen by rememberSaveable { mutableStateOf(Screen.HOME) }

@@ -45,6 +45,10 @@ import com.spatialremoteassist.core.session.Annotation
 import com.spatialremoteassist.core.session.ExpertAction
 import com.spatialremoteassist.core.session.Participant
 import com.spatialremoteassist.core.session.Role
+import com.spatialremoteassist.core.session.GuidanceState
+import com.spatialremoteassist.core.session.GuideStatus
+import com.spatialremoteassist.core.guide.OwnerAction
+import com.spatialremoteassist.core.session.GuideCommand
 import com.spatialremoteassist.core.session.SessionMessage
 import com.spatialremoteassist.core.session.SessionState
 import com.spatialremoteassist.core.smartthings.RobotCommand
@@ -132,6 +136,134 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     val stuckSpots: StateFlow<List<StuckSpot>> = snapshot.map { s -> s?.let { StuckSpotAnalyzer.analyze(it.stuckEvents) }.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    // ---- expert-led guidance (shared state; see core GuidanceState) ----
+
+    /** The session's guidance: the step the expert pushed and where it stands. */
+    val guidance: StateFlow<GuidanceState?> = session.map { it?.state?.guidance }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Is an expert in the session right now (the technician waits while they reconnect). */
+    val expertOnline: StateFlow<Boolean> = session.map { s -> s?.state?.participants?.any { it.role == Role.EXPERT } == true }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _guideSending = MutableStateFlow(false)
+    /** A guidance command is on its way (not yet applied by the host). */
+    val guideSending: StateFlow<Boolean> = _guideSending.asStateFlow()
+    private val _guideNoResponse = MutableStateFlow(false)
+    /** A command wasn't confirmed by the host after several tries. */
+    val guideNoResponse: StateFlow<Boolean> = _guideNoResponse.asStateFlow()
+
+    /** Sends a guidance command and retries (same id, so at most once) until the host has it. */
+    private var lastGuideCommand: String? = null
+
+    private fun sendGuideCommand(cmd: GuideCommand) {
+        val client = _session.value ?: return
+        lastGuideCommand = cmd.id
+        _guideSending.value = true
+        _guideNoResponse.value = false
+        client.send(SessionMessage.Guide(cmd))
+        viewModelScope.launch {
+            repeat(6) {
+                kotlinx.coroutines.delay(2_500)
+                if (cmd.id in client.state.value.guidance.handled) {
+                    if (lastGuideCommand == cmd.id) _guideSending.value = false
+                    return@launch
+                }
+                if (client.connection.value == Connection.CONNECTED) client.send(SessionMessage.Guide(cmd))
+            }
+            if (lastGuideCommand == cmd.id) {
+                _guideSending.value = false
+                _guideNoResponse.value = cmd.id !in client.state.value.guidance.handled
+            }
+        }
+    }
+
+    private fun newId() = UUID.randomUUID().toString()
+
+    // Expert
+    fun pushStep(procedureId: String, stepIndex: Int) = sendGuideCommand(GuideCommand.Push(newId(), procedureId, stepIndex))
+    fun confirmStep() { guidance.value?.pushId?.let { sendGuideCommand(GuideCommand.Confirm(newId(), it)) } }
+    fun repeatStep() { guidance.value?.let { g -> g.procedureId?.let { pushStep(it, g.stepIndex) } } }
+    fun pushNextStep() {
+        val g = guidance.value ?: return
+        val id = g.procedureId ?: return
+        val count = RepairProcedures.byId(id)?.steps?.size ?: return
+        if (g.stepIndex + 1 < count) pushStep(id, g.stepIndex + 1)
+    }
+    fun stopGuidance() = sendGuideCommand(GuideCommand.Stop(newId()))
+
+    // Technician
+    fun acceptStep() { guidance.value?.pushId?.let { sendGuideCommand(GuideCommand.Accept(newId(), it)) } }
+    fun declineStep() { guidance.value?.pushId?.let { sendGuideCommand(GuideCommand.Decline(newId(), it)) } }
+    fun stepDone() { guidance.value?.pushId?.let { sendGuideCommand(GuideCommand.Done(newId(), it)) } }
+    fun stepNeedHelp() { guidance.value?.pushId?.let { sendGuideCommand(GuideCommand.NeedHelp(newId(), it)) } }
+
+    private var checkedPush: String? = null
+    private var actedPush: String? = null
+    private var loggedGuideEvents = 0
+
+    /** Technician devices follow the shared guidance: AR plays the accepted step; robot checks run here. */
+    private fun followGuidance(g: GuidanceState?) {
+        if (_role.value == Role.EXPERT || g == null) return
+        // Audit trail into this device's timeline (and so the resolution report).
+        if (_role.value == Role.OWNER_PHONE && g.log.size != loggedGuideEvents) {
+            g.log.drop(loggedGuideEvents.coerceAtMost(g.log.size)).forEach { log(it.text) }
+            loggedGuideEvents = g.log.size
+        }
+        val procedure = g.procedureId?.let { RepairProcedures.byId(it) }
+        val playing = g.status in setOf(GuideStatus.IN_PROGRESS, GuideStatus.DONE, GuideStatus.NEEDS_HELP, GuideStatus.CHECKING, GuideStatus.CHECK_FAILED, GuideStatus.CONFIRMED)
+        if (procedure == null || !playing) {
+            if (g.procedureId != null) _fix.value = null
+            return
+        }
+        val f = _fix.value
+        if (f == null || f.state.value.procedure.id != procedure.id) {
+            _fix.value = GuidedFixSession(procedure, graph.gateway, graph.world).also { it.goTo(g.stepIndex) }
+        } else if (f.state.value.stepIndex != g.stepIndex) f.goTo(g.stepIndex)
+        // The technician says the step is done: record what they did to the robot (e.g. cleared
+        // the obstruction), once per push, before any robot check runs.
+        if (_role.value == Role.OWNER_PHONE && g.status in setOf(GuideStatus.DONE, GuideStatus.CHECKING) && actedPush != g.pushId) {
+            actedPush = g.pushId
+            val step = procedure.steps.getOrNull(g.stepIndex)
+            when (step?.ownerAction) {
+                OwnerAction.SERVICE_PART -> runCatching { graph.world.ownerServiced(step.part) }
+                OwnerAction.REPLACE_PART -> runCatching { graph.world.ownerReplaced(step.part) }
+                else -> Unit
+            }
+        }
+        // Steps the robot can check: the phone runs the robot's self-test and reports the result.
+        if (g.status == GuideStatus.CHECKING && _role.value == Role.OWNER_PHONE && checkedPush != g.pushId) {
+            checkedPush = g.pushId
+            val push = g.pushId ?: return
+            viewModelScope.launch {
+                // The step's own action was recorded above, so the check only runs the robot test.
+                val session = GuidedFixSession(procedure, graph.gateway, com.spatialremoteassist.core.guide.RealWorld).also { it.goTo(g.stepIndex) }
+                session.completeCurrentStep()
+                val after = session.state.value
+                val passed = after.status == FixStatus.DONE || after.stepIndex > g.stepIndex
+                sendGuideCommand(GuideCommand.RobotCheck(newId(), push, passed, after.message.orEmpty()))
+            }
+        }
+    }
+
+    /** Test hook: this device loses its network the way a phone does when the screen goes off. */
+    @androidx.annotation.VisibleForTesting
+    fun simulateNetworkLoss() { _session.value?.simulateNetworkLoss() }
+
+    /** The app came back from screen-off: restore the session link and the live video. */
+    fun onAppResumed() {
+        val client = _session.value ?: return
+        client.reconnectNow()
+        if (_role.value == Role.EXPERT) {
+            _videoGeneration.value++
+            val c = _call.value
+            if (c == null || c.state.value != CallState.LIVE) client.send(SessionMessage.CallRequest)
+        }
+    }
+
+    private val _videoGeneration = MutableStateFlow(0)
+    /** Bumped when the expert's video view must be rebuilt (after screen-off). */
+    val videoGeneration: StateFlow<Int> = _videoGeneration.asStateFlow()
+
     // ---- guided fix ----
 
     private val _fix = MutableStateFlow<GuidedFixSession?>(null)
@@ -154,6 +286,28 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         if (!isExpertApp) startPolling()
+        viewModelScope.launch {
+            guidance.collect { g ->
+                // A command that arrived late (queued while offline) clears the "no answer" note.
+                if (g != null && lastGuideCommand in g.handled) { _guideNoResponse.value = false; _guideSending.value = false }
+                runCatching { followGuidance(g) }
+            }
+        }
+        // Call watchdog (technician's phone): keep the expert's live video up through drops.
+        viewModelScope.launch {
+            var lostSince = 0L
+            while (true) {
+                kotlinx.coroutines.delay(3_000)
+                val client = _session.value ?: continue
+                if (_role.value != Role.OWNER_PHONE || client.connection.value != Connection.CONNECTED) continue
+                val expert = client.state.value.participants.firstOrNull { it.role == Role.EXPERT } ?: continue
+                val c = _call.value
+                val healthy = c != null && c.remoteId == expert.id && c.state.value == CallState.LIVE
+                if (healthy) { lostSince = 0L; continue }
+                if (lostSince == 0L) lostSince = System.currentTimeMillis()
+                if (System.currentTimeMillis() - lostSince > 8_000) { lostSince = 0L; callExpert(expert.id, force = true) }
+            }
+        }
         // Owner devices mirror their view of the robot into the session.
         viewModelScope.launch {
             _ownSnapshot.filterNotNull().collect { s ->
@@ -333,8 +487,10 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            client.closeReason.filterNotNull().collect { reason ->
-                if (_session.value === client) _error.value = "Session disconnected: $reason"
+            combine(client.connection, client.closeReason) { c, r -> c to r }.collect { (c, reason) ->
+                // A dropped link is restored automatically; only a real end is an error.
+                if (_session.value === client && c == Connection.DISCONNECTED && reason != null) _error.value = "Session disconnected: $reason"
+                if (c == Connection.CONNECTED && _error.value?.startsWith("Session disconnected") == true) _error.value = null
             }
         }
         client.open()
@@ -354,6 +510,8 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
     /** Expert taps on the video, for the AR view to turn into marks. */
     val markRequests: SharedFlow<SessionMessage.MarkRequest> = _markRequests.asSharedFlow()
 
+    private val expertsSeen = HashSet<String>()
+
     private fun onSessionMessage(e: Envelope) {
         val client = _session.value ?: return
         when (val m = e.message) {
@@ -361,9 +519,13 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
                 m.state.participants.firstOrNull { it.role == Role.EXPERT }?.let { callExpert(it.id) }
             }
             is SessionMessage.Join -> if (_role.value == Role.OWNER_PHONE && m.participant.role == Role.EXPERT) {
-                log("Expert ${m.participant.name} joined and viewed the live AR video")
-                callExpert(m.participant.id)
+                val rejoin = expertsSeen.contains(m.participant.id)
+                expertsSeen += m.participant.id
+                log(if (rejoin) "Expert ${m.participant.name} reconnected" else "Expert ${m.participant.name} joined and viewed the live AR video")
+                // A rejoining expert has a fresh connection: always start a new call.
+                callExpert(m.participant.id, force = rejoin)
             }
+            SessionMessage.CallRequest -> if (_role.value == Role.OWNER_PHONE) callExpert(e.from, force = true)
             is SessionMessage.Leave -> if (_call.value?.remoteId == m.participantId) endCall(notify = false)
             is SessionMessage.MarkRequest -> if (_role.value == Role.OWNER_PHONE) _markRequests.tryEmit(m)
             is SessionMessage.GuideRequest -> if (_role.value == Role.OWNER_PHONE) startGuide(m.procedureId, byExpert = true)
@@ -397,8 +559,8 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
         null
     }
 
-    private fun callExpert(expertId: String) {
-        if (_call.value?.remoteId == expertId && _call.value?.state?.value != CallState.ENDED) return
+    private fun callExpert(expertId: String, force: Boolean = false) {
+        if (!force && _call.value?.remoteId == expertId && _call.value?.state?.value != CallState.ENDED) return
         endCall(notify = false)
         newCall(expertId, sender = true)?.let { c -> runCatching { c.start() }.onFailure { onCallError(it) } }
     }
@@ -424,7 +586,8 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
         annotate(point, part, label)
         log("Expert marked \"$label\"${part?.let { " on the ${it.displayName.lowercase()}" } ?: ""}")
         // Offer the steps for the marked part (unless a repair is already being guided).
-        if (part != null && _fix.value == null && RepairProcedures.forPart(part) != null) _guideOffer.value = part
+        // Without an expert in the session; with one, the expert sends the steps.
+        if (part != null && _fix.value == null && !expertOnline.value && RepairProcedures.forPart(part) != null) _guideOffer.value = part
     }
 
     // ---- expert drawings ----
