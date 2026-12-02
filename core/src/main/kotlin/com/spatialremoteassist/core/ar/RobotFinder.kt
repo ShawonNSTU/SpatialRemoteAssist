@@ -180,6 +180,8 @@ object RobotFinder {
                 }
                 px += gx / on.size; pz += gz / on.size
             }
+            // Depth can't reliably tell a D-shaped robot's front (a dock hides the straight edge):
+            // the front then comes from the learned lid, the marker, or one twist by the technician.
             val yaw = turretYaw(px, pz, spec, raised)
             val d = Detection(Vec3(px, floorY, pz), floorY, yaw, v.score)
             if (best == null || d.confidence > best.confidence) best = d

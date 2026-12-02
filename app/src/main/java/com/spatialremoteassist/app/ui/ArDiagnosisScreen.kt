@@ -134,6 +134,8 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
         renderer.faultParts = if (focus != null) setOf(focus) else parts.filter { it.level == PartStatus.Level.FAULT }.map { it.part }.toSet()
         renderer.warnParts = if (focus != null) emptySet() else parts.filter { it.level == PartStatus.Level.WARN }.map { it.part }.toSet()
         renderer.marks = annotations.associate { it.id to it.point }
+        renderer.demoCue = fix?.step?.cue
+        renderer.demoPart = focus
     }
     val sketches = session?.state?.sketches.orEmpty()
     val driveReset by vm.driveReset.collectAsState()
@@ -225,6 +227,7 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         }
                     }
                     LiveCallBridge(vm, renderer, packet, glView, streamLabels)
+                    RecordForSupport(renderer, Modifier.align(Alignment.TopStart).padding(top = 132.dp, start = 14.dp))
                     Column(
                         Modifier.align(Alignment.TopEnd).padding(top = 132.dp, end = 14.dp),
                         horizontalAlignment = Alignment.End,
@@ -392,6 +395,11 @@ fun overlayLabels(
     if (hud != null && h != null && h.visible && !frame.flipping) {
         labels += OverlayLabel(h.x / width, h.y / height, hud.first, argb(hud.second), false, 3, "hud")
     }
+    // The 3D demonstrator beside the robot, acting out the current step.
+    val d = frame.demo
+    if (fix != null && d != null && d.visible) {
+        labels += OverlayLabel(d.x / width, d.y / height, "Watch: ${fix.step.title}".let { if (it.length > 34) it.take(33) + "…" else it }, argb(Palette.Accent), false, 2, "demo")
+    }
     annotations.forEach { a ->
         val p = frame.marks[a.id] ?: return@forEach
         if (!p.visible) return@forEach
@@ -417,7 +425,6 @@ private fun ArOverlay(
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
-    val smoother = remember { com.spatialremoteassist.core.ar.ScreenSmoother(alpha = 0.35f, snapPx = with(density) { 90.dp.toPx() }) }
     val slots = remember { HashMap<String, Int>() }
     Box(
         Modifier.fillMaxSize().onSizeChanged { size = it; onSize(it) }
@@ -438,13 +445,13 @@ private fun ArOverlay(
             val hPx = with(density) { 34.dp.toPx() }
             val w = size.width.toFloat(); val hgt = size.height.toFloat()
             val items = packet.labels.map { l ->
-                val (sx, sy) = smoother.smooth(l.key, l.x * w, l.y * hgt)
+                // Labels are pinned exactly to their point on the robot: no smoothing, so they never trail.
+                val sx = l.x * w; val sy = l.y * hgt
                 com.spatialremoteassist.core.ar.LabelLayout.Item(
                     l.key, sx, sy,
                     com.spatialremoteassist.core.ar.LabelLayout.estimateWidth(l.text, charPx, padPx).coerceAtMost(w * 0.8f), hPx, l.priority,
                 )
             }
-            smoother.retain(packet.labels.map { it.key }.toSet())
             val avoid = listOf(
                 com.spatialremoteassist.core.ar.LabelLayout.Rect(0f, 0f, w, avoidTopPx),
                 com.spatialremoteassist.core.ar.LabelLayout.Rect(0f, hgt - avoidBottomPx, w, hgt),
@@ -802,5 +809,48 @@ private fun ScanStep(n: Int, label: String, done: Boolean, active: Boolean, prog
                 }
             }
         }
+    }
+}
+
+/**
+ * "Record for support": 20 seconds of what the AR sees (camera, depth, tracking) saved to one file
+ * and shared, so a problem in the field can be replayed and fixed without the device.
+ */
+@Composable
+private fun RecordForSupport(renderer: ArRenderer, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val left by renderer.recordingLeft.collectAsState()
+    var saving by remember { mutableStateOf(false) }
+    val recording = left > 0 || saving
+    Row(
+        modifier.clip(RoundedCornerShape(50)).background(Palette.Scrim)
+            .clickable(enabled = !recording) {
+                saving = true
+                val dir = java.io.File(context.filesDir, "reports").apply { mkdirs() }
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+                renderer.startRecording(java.io.File(dir, "BSG-XR-support-$stamp.zip")) { file ->
+                    saving = false
+                    if (file == null) return@startRecording
+                    runCatching {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.reports", file)
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            putExtra(android.content.Intent.EXTRA_SUBJECT, "BSG XR AR recording for support")
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(send, "Share the AR recording"))
+                    }
+                }
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(Modifier.size(9.dp).clip(CircleShape).background(Palette.Fault))
+        Text(
+            when { left > 0 -> "Recording · ${left}s"; saving -> "Saving…"; else -> "Record for support" },
+            color = Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        )
     }
 }
