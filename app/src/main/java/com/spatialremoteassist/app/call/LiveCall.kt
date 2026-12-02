@@ -113,6 +113,7 @@ class LiveCall(
 
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
+    private var videoSender: org.webrtc.RtpSender? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
     private var dataChannel: DataChannel? = null
@@ -159,7 +160,8 @@ class LiveCall(
         }
         if (sender) {
             videoSource = factory.createVideoSource(false).also { it.capturerObserver.onCapturerStarted(true) }
-            videoTrack = factory.createVideoTrack("ar-view", videoSource).also { peer.addTrack(it, listOf("arcare")) }
+            videoTrack = factory.createVideoTrack("ar-view", videoSource).also { videoSender = peer.addTrack(it, listOf("arcare")) }
+            tuneVideoSender()
             dataChannel = peer.createDataChannel("overlay", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
         }
         if (withAudio) useSpeakerphone(true)
@@ -177,8 +179,9 @@ class LiveCall(
         onRtc {
             peer.createOffer(object : SdpAdapter() {
                 override fun onCreateSuccess(sdp: SessionDescription) = onRtc {
-                    peer.setLocalDescription(SdpAdapter(), sdp)
-                    signal(SessionMessage.RtcSignal(remoteId, RtcKind.OFFER, sdp.description))
+                    val hq = SessionDescription(sdp.type, VideoQuality.munge(sdp.description))
+                    peer.setLocalDescription(object : SdpAdapter() { override fun onSetSuccess() = onRtc { tuneVideoSender() } }, hq)
+                    signal(SessionMessage.RtcSignal(remoteId, RtcKind.OFFER, hq.description))
                 }
             }, MediaConstraints())
         }
@@ -193,15 +196,18 @@ class LiveCall(
                         flushIce()
                         peer.createAnswer(object : SdpAdapter() {
                             override fun onCreateSuccess(sdp: SessionDescription) = onRtc {
-                                peer.setLocalDescription(SdpAdapter(), sdp)
-                                signal(SessionMessage.RtcSignal(remoteId, RtcKind.ANSWER, sdp.description))
+                                val hq = SessionDescription(sdp.type, VideoQuality.munge(sdp.description))
+                                peer.setLocalDescription(SdpAdapter(), hq)
+                                signal(SessionMessage.RtcSignal(remoteId, RtcKind.ANSWER, hq.description))
                             }
                         }, MediaConstraints())
                     }
-                }, SessionDescription(SessionDescription.Type.OFFER, s.sdp))
+                }, SessionDescription(SessionDescription.Type.OFFER, VideoQuality.munge(s.sdp)))
+                // The answer's codec settings decide the sender's bitrate: high quality even if the
+                // other side runs an older app.
                 RtcKind.ANSWER -> peer.setRemoteDescription(object : SdpAdapter() {
-                    override fun onSetSuccess() = onRtc { flushIce() }
-                }, SessionDescription(SessionDescription.Type.ANSWER, s.sdp))
+                    override fun onSetSuccess() = onRtc { flushIce(); tuneVideoSender() }
+                }, SessionDescription(SessionDescription.Type.ANSWER, VideoQuality.munge(s.sdp)))
                 RtcKind.ICE -> {
                     val c = IceCandidate(s.sdpMid, s.sdpMLineIndex, s.sdp)
                     if (remoteDescriptionSet) peer.addIceCandidate(c) else pendingIce += c
@@ -209,6 +215,27 @@ class LiveCall(
                 RtcKind.HANGUP -> Unit
             }
         }
+    }
+
+    /**
+     * Sender only: send the AR view sharp rather than smooth-but-blurry. Keep the full resolution
+     * (drop frames first if the network is tight), allow a high bitrate, and don't start low.
+     */
+    private fun tuneVideoSender() {
+        val sender = videoSender ?: return
+        runCatching {
+            val params = sender.parameters
+            params.degradationPreference = org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            params.encodings.forEach { e ->
+                e.maxBitrateBps = VideoQuality.MAX_KBPS * 1000
+                e.minBitrateBps = VideoQuality.MIN_KBPS * 1000
+                e.maxFramerate = VideoQuality.FPS
+                e.scaleResolutionDownBy = 1.0
+                e.networkPriority = 3 // high
+                e.bitratePriority = 4.0
+            }
+            sender.setParameters(params)
+        }.onFailure { android.util.Log.w("LiveCall", "Couldn't tune video", it) }
     }
 
     /** Runs on the call thread only. */
@@ -310,5 +337,70 @@ class LiveCall(
         override fun onSetSuccess() = Unit
         override fun onCreateFailure(error: String?) = Unit
         override fun onSetFailure(error: String?) = Unit
+    }
+}
+
+/**
+ * Video quality for the expert's view. WebRTC's defaults start a call at about 300 kbps and
+ * soften the picture before anything else when bandwidth is uncertain; on a shared Wi-Fi that's
+ * a blurry view of small parts and screws. These settings stream the AR view at about 720p,
+ * start at 2.5 Mbps and keep the resolution.
+ */
+object VideoQuality {
+    const val START_KBPS = 2_500
+    const val MIN_KBPS = 800
+    const val MAX_KBPS = 6_000
+    const val FPS = 24
+    /** Pixels per streamed frame (≈ 720p; portrait phones stream about 768 × 1660). */
+    const val PIXELS = 1_300_000
+    private val VIDEO_CODECS = setOf("VP8", "VP9", "H264", "AV1", "H265")
+
+    /** Stream width for a view of this size: about [PIXELS] pixels, never above the view itself. */
+    fun streamWidth(viewW: Int, viewH: Int): Int {
+        if (viewW <= 0 || viewH <= 0) return 640
+        val w = kotlin.math.sqrt(PIXELS.toDouble() * viewW / viewH).toInt()
+        return w.coerceAtMost(viewW).coerceAtLeast(320)
+    }
+
+    /** Adds start/min/max bitrates to every video codec and a bandwidth line to the video section. */
+    fun munge(sdp: String): String {
+        val nl = if (sdp.contains("\r\n")) "\r\n" else "\n"
+        val lines = sdp.split(nl).let { if (it.lastOrNull() == "") it.dropLast(1) else it }
+        val params = "x-google-start-bitrate=$START_KBPS;x-google-min-bitrate=$MIN_KBPS;x-google-max-bitrate=$MAX_KBPS"
+        // Payload types of real video codecs (not rtx/red/fec).
+        val videoPts = HashSet<String>()
+        var inVideo = false
+        for (l in lines) {
+            if (l.startsWith("m=")) inVideo = l.startsWith("m=video")
+            if (inVideo && l.startsWith("a=rtpmap:")) {
+                val pt = l.substringAfter("a=rtpmap:").substringBefore(' ')
+                val codec = l.substringAfter(' ').substringBefore('/').uppercase()
+                if (codec in VIDEO_CODECS) videoPts += pt
+            }
+        }
+        val withFmtp = lines.filter { it.startsWith("a=fmtp:") }.map { it.substringAfter("a=fmtp:").substringBefore(' ') }.toSet()
+        val out = ArrayList<String>(lines.size + 8)
+        inVideo = false
+        var hasBandwidth = false
+        for (l in lines) {
+            if (l.startsWith("m=")) { inVideo = l.startsWith("m=video"); hasBandwidth = false }
+            when {
+                inVideo && l.startsWith("b=") -> { if (!hasBandwidth) out += "b=AS:$MAX_KBPS"; hasBandwidth = true }
+                inVideo && l.startsWith("c=") -> { out += l; if (!hasBandwidth) { out += "b=AS:$MAX_KBPS"; hasBandwidth = true } }
+                inVideo && l.startsWith("a=fmtp:") && l.substringAfter("a=fmtp:").substringBefore(' ') in videoPts -> {
+                    val head = l.substringBefore(' ')
+                    val kept = l.substringAfter(' ', "").split(';').map { it.trim() }
+                        .filter { it.isNotEmpty() && !(it.startsWith("x-google-") && it.contains("bitrate")) }
+                    out += "$head " + (kept + params).joinToString(";")
+                }
+                inVideo && l.startsWith("a=rtpmap:") -> {
+                    out += l
+                    val pt = l.substringAfter("a=rtpmap:").substringBefore(' ')
+                    if (pt in videoPts && pt !in withFmtp) out += "a=fmtp:$pt $params"
+                }
+                else -> out += l
+            }
+        }
+        return out.joinToString(nl) + nl
     }
 }

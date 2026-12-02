@@ -773,7 +773,7 @@ private fun FixSheet(vm: AssistViewModel, f: GuidedFixState) {
 
 /**
  * Hooks the AR view to the live call: streams the screen exactly as the technician sees it
- * (camera, 3D drawing, labels and panels) about 12 times a second, records the camera pose for
+ * (camera, 3D drawing, labels and panels) at about 720p and up to 24 frames a second, records the camera pose for
  * each streamed frame, and turns the expert's taps and drawings into marks in the room.
  */
 @Composable
@@ -790,11 +790,14 @@ private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: Ov
     LaunchedEffect(call, view) {
         val c = call ?: return@LaunchedEffect
         val v = view ?: return@LaunchedEffect
-        val capture = com.spatialremoteassist.app.ar.ScreenCapture(targetWidth = 640)
+        // About 720p at up to 24 frames a second, so the expert can read small parts and labels.
+        val capture = com.spatialremoteassist.app.ar.ScreenCapture(
+            targetWidth = com.spatialremoteassist.app.call.VideoQuality.streamWidth(v.width, v.height),
+        )
         try {
             while (true) {
                 val started = System.nanoTime()
-                capture.capture(v, decorate = labels::paint, overlay = renderer.guidance?.view)?.let { (buf, w, h) ->
+                capture.capture(v, width = com.spatialremoteassist.app.call.VideoQuality.streamWidth(v.width, v.height), decorate = labels::paint, overlay = renderer.guidance?.view)?.let { (buf, w, h) ->
                     val id = renderer.markVideoFrame()
                     val status = latest.value.status
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -803,7 +806,7 @@ private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: Ov
                     }
                 }
                 val spent = (System.nanoTime() - started) / 1_000_000
-                kotlinx.coroutines.delay((80 - spent).coerceAtLeast(10))
+                kotlinx.coroutines.delay((1000L / com.spatialremoteassist.app.call.VideoQuality.FPS - spent).coerceAtLeast(8))
             }
         } finally {
             capture.release()
