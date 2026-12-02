@@ -308,6 +308,23 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
                 if (System.currentTimeMillis() - lostSince > 8_000) { lostSince = 0L; callExpert(expert.id, force = true) }
             }
         }
+        // Frozen-video watchdog (expert): live but no new frame for 4 s means a stuck encoder or
+        // decoder; ask the technician's phone for a fresh call (at most every 10 s).
+        viewModelScope.launch {
+            var lastAsk = 0L
+            while (true) {
+                kotlinx.coroutines.delay(1_000)
+                if (_role.value != Role.EXPERT) continue
+                val client = _session.value ?: continue
+                val c = _call.value ?: continue
+                if (client.connection.value != Connection.CONNECTED || !c.videoStalled(4_000)) continue
+                val now = System.currentTimeMillis()
+                if (now - lastAsk < 10_000) continue
+                lastAsk = now
+                android.util.Log.w("LiveCall", "Video frozen: asking for a fresh call")
+                client.send(SessionMessage.CallRequest)
+            }
+        }
         // Owner devices mirror their view of the robot into the session.
         viewModelScope.launch {
             _ownSnapshot.filterNotNull().collect { s ->

@@ -102,6 +102,27 @@ class LiveCall(
     val state: StateFlow<CallState> = _state.asStateFlow()
     private val _remoteVideo = MutableStateFlow<VideoTrack?>(null)
     val remoteVideo: StateFlow<VideoTrack?> = _remoteVideo.asStateFlow()
+    @Volatile private var lastFrameMs = 0L
+    @Volatile private var liveSinceMs = 0L
+    private val frameCounter = org.webrtc.VideoSink { lastFrameMs = System.currentTimeMillis() }
+
+    /**
+     * Expert only: the video has frozen (live, but no frame for [ms]), so the caller can ask for
+     * a fresh call. Covers a stuck encoder or decoder, which WebRTC doesn't report.
+     */
+    fun videoStalled(ms: Long): Boolean {
+        if (sender || closed || _state.value != CallState.LIVE) return false
+        val since = maxOf(lastFrameMs, liveSinceMs)
+        return since > 0 && System.currentTimeMillis() - since > ms
+    }
+
+    private fun watchFrames(track: VideoTrack) {
+        if (_remoteVideo.value === track) return
+        runCatching { _remoteVideo.value?.removeSink(frameCounter) }
+        runCatching { track.addSink(frameCounter) }
+        _remoteVideo.value = track
+    }
+
     private val _overlay = MutableStateFlow<OverlayPacket?>(null)
     val overlay: StateFlow<OverlayPacket?> = _overlay.asStateFlow()
 
@@ -127,7 +148,10 @@ class LiveCall(
             override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
                 _state.value = when (state) {
-                    PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> CallState.LIVE
+                    PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> {
+                        if (_state.value != CallState.LIVE) liveSinceMs = System.currentTimeMillis()
+                        CallState.LIVE
+                    }
                     PeerConnection.IceConnectionState.FAILED, PeerConnection.IceConnectionState.CLOSED -> CallState.ENDED
                     // Link lost (screen-off, Wi-Fi hiccup): not live; the phone restarts the call if it stays lost.
                     PeerConnection.IceConnectionState.DISCONNECTED -> CallState.CONNECTING
@@ -145,10 +169,10 @@ class LiveCall(
             override fun onDataChannel(channel: DataChannel) { if (!sender) listen(channel) }
             override fun onRenegotiationNeeded() = Unit
             override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) {
-                if (!closed) (runCatching { receiver.track() }.getOrNull() as? VideoTrack)?.let { _remoteVideo.value = it }
+                if (!closed) (runCatching { receiver.track() }.getOrNull() as? VideoTrack)?.let { watchFrames(it) }
             }
             override fun onTrack(transceiver: RtpTransceiver) {
-                if (!closed) (runCatching { transceiver.receiver.track() }.getOrNull() as? VideoTrack)?.let { _remoteVideo.value = it }
+                if (!closed) (runCatching { transceiver.receiver.track() }.getOrNull() as? VideoTrack)?.let { watchFrames(it) }
             }
         },
     ) ?: error("Couldn't create the video connection")
@@ -217,15 +241,14 @@ class LiveCall(
         }
     }
 
-    /**
-     * Sender only: send the AR view sharp rather than smooth-but-blurry. Keep the full resolution
-     * (drop frames first if the network is tight), allow a high bitrate, and don't start low.
-     */
+    /** Sender only: a sharp AR view from the first second (high start and ceiling bitrates). */
     private fun tuneVideoSender() {
         val sender = videoSender ?: return
         runCatching {
             val params = sender.parameters
-            params.degradationPreference = org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            // Balanced: on a weak link or a busy phone it eases off a little instead of freezing
+            // (keeping full resolution at any cost dropped the frame rate to almost nothing).
+            params.degradationPreference = org.webrtc.RtpParameters.DegradationPreference.BALANCED
             params.encodings.forEach { e ->
                 e.maxBitrateBps = VideoQuality.MAX_KBPS * 1000
                 e.minBitrateBps = VideoQuality.MIN_KBPS * 1000
@@ -305,6 +328,7 @@ class LiveCall(
             closed = true
         }
         _state.value = CallState.ENDED
+        runCatching { _remoteVideo.value?.removeSink(frameCounter) }
         _remoteVideo.value = null
         // Tear down on the call thread, after anything already queued, once the last frame is done.
         try {
@@ -343,16 +367,19 @@ class LiveCall(
 /**
  * Video quality for the expert's view. WebRTC's defaults start a call at about 300 kbps and
  * soften the picture before anything else when bandwidth is uncertain; on a shared Wi-Fi that's
- * a blurry view of small parts and screws. These settings stream the AR view at about 720p,
- * start at 2.5 Mbps and keep the resolution.
+ * a blurry view of small parts and screws. These settings stream the AR view at 720p-size
+ * frames and start at 1.5 Mbps, up to 4 Mbps, while still adapting to the network.
  */
 object VideoQuality {
-    const val START_KBPS = 2_500
-    const val MIN_KBPS = 800
-    const val MAX_KBPS = 6_000
-    const val FPS = 24
-    /** Pixels per streamed frame (≈ 720p; portrait phones stream about 768 × 1660). */
-    const val PIXELS = 1_300_000
+    const val START_KBPS = 1_500
+    const val MIN_KBPS = 300
+    const val MAX_KBPS = 4_000
+    const val FPS = 20
+    /**
+     * Pixels per streamed frame: 720p's 921,600. Larger frames break the H.264 level most phone
+     * hardware encoders negotiate (3.1), and the encoder then stalls after a few seconds.
+     */
+    const val PIXELS = 921_600
     private val VIDEO_CODECS = setOf("VP8", "VP9", "H264", "AV1", "H265")
 
     /** Stream width for a view of this size: about [PIXELS] pixels, never above the view itself. */
