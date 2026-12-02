@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -163,7 +164,7 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
         // The snapshot is the screen exactly as the technician sees it, labels included.
         snapshotScope.launch {
             if (v != null) {
-                val bmp = kotlinx.coroutines.withTimeoutOrNull(2_500) { com.spatialremoteassist.app.ar.ScreenCapture().let { c -> c.still(v, decorate = streamLabels::paint).also { c.release() } } }
+                val bmp = kotlinx.coroutines.withTimeoutOrNull(2_500) { com.spatialremoteassist.app.ar.ScreenCapture().let { c -> c.still(v, decorate = streamLabels::paint, overlay = renderer?.guidance?.view).also { c.release() } } }
                 if (bmp != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching { vm.snapshotFileFor(id).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
                 }
@@ -189,6 +190,16 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                 }
                 renderer != null && ar is ArAvailability.Ready -> {
                     ArSurface(ar.session, renderer, Modifier.fillMaxSize()) { glView = it }
+                    // Product 3D guidance (Filament): animated hand and parts on the robot and the
+                    // model beside it; falls back to the AR view's own guides if it can't start.
+                    val guidance = remember(renderer) { com.spatialremoteassist.app.ar.GuidanceLayer(context) }
+                    DisposableEffect(guidance) {
+                        if (guidance.start()) renderer.guidance = guidance
+                        onDispose { renderer.guidance = null; guidance.release() }
+                    }
+                    androidx.compose.ui.viewinterop.AndroidView(factory = { guidance.view }, modifier = Modifier.fillMaxSize())
+                    val playing = fix?.takeIf { it.status != FixStatus.DONE }
+                    SideEffect { guidance.play(playing?.procedure?.id, playing?.stepIndex ?: 0) }
                     val overlay by renderer.overlay.collectAsState()
                     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
                     val hud = snapshot?.let { s ->
@@ -212,7 +223,7 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         onSize = { overlaySize = it },
                         stream = streamLabels,
                     )
-                    overlay.guide?.let { g -> if (!g.inHand) GuideHand(g) }
+                    overlay.guide?.let { g -> if (!g.inHand && renderer.guidance?.ready != true) GuideHand(g) }
                     if (overlay.tracking == TrackingUi.SEARCHING) {
                         ScanReticle(found = overlay.hint?.contains("found") == true)
                         ScanSteps(overlay.scanStep, overlay.floorProgress, overlay.robotProgress, Modifier.align(Alignment.TopCenter).padding(top = 130.dp))
@@ -775,7 +786,7 @@ private fun LiveCallBridge(vm: AssistViewModel, renderer: ArRenderer, packet: Ov
         try {
             while (true) {
                 val started = System.nanoTime()
-                capture.capture(v, decorate = labels::paint)?.let { (buf, w, h) ->
+                capture.capture(v, decorate = labels::paint, overlay = renderer.guidance?.view)?.let { (buf, w, h) ->
                     val id = renderer.markVideoFrame()
                     val status = latest.value.status
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {

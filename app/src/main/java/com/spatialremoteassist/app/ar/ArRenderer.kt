@@ -745,9 +745,35 @@ class ArRenderer(
      * ripple where to press or where it clicks; the arc for turning the robot over. Steps done
      * with a part in the hands play on the 3D model beside the robot instead.
      */
+    /** The 3D guidance layer, when this device runs it (the animated hand and parts come from there). */
+    @Volatile var guidance: GuidanceLayer? = null
+    private val filamentGuides: Boolean get() = guidance?.ready == true
+
+    /** Frame of the 3D model beside the robot: 45 cm to the side facing the technician, 80% size. */
+    private fun demoMatrix(anchorMatrix: FloatArray, eye: FloatArray): FloatArray {
+        if (demoSide == 0f) {
+            val inv = ArMath.invert(anchorMatrix)
+            if (inv != null) {
+                val camLocalX = inv[0] * eye[0] + inv[4] * eye[1] + inv[8] * eye[2] + inv[12]
+                demoSide = if (camLocalX >= 0f) 1f else -1f
+            }
+        }
+        val side = if (demoSide == 0f) 1f else demoSide
+        return ArMath.multiply(anchorMatrix, ArMath.translation(Vec3(side * 0.45f, 0f, 0.02f))).also { Matrix.scaleM(it, 0, 0.8f, 0.8f, 0.8f) }
+    }
+
     private fun drawGuide(viewProjection: FloatArray, model: FloatArray, eye: FloatArray, view: FloatArray) {
         val step = guideStep
         if (step == null || step.motions.isEmpty() || anchor == null) { guideCue = null; shownStep = null; return }
+        if (filamentGuides) {
+            // The 3D layer animates the step; keep only the pinned step label here.
+            if (step !== shownStep) { shownStep = step; stepStartNs = System.nanoTime() }
+            val (i, _) = motionNow(step)
+            val motion = step.motions[i]
+            val v = lastView; val pr = lastProjection
+            guideCue = if (v != null && pr != null) GuideCue(ArMath.project(xf(model, motion.at), v, pr, width, height), ArMath.project(xf(model, motion.at), v, pr, width, height), motion.kind, motion.label, 0f, i, step.motions.size, step.inHand) else null
+            return
+        }
         if (step !== shownStep) { shownStep = step; stepStartNs = System.nanoTime() }
         val (i, e) = motionNow(step)
         val motion = step.motions[i]
@@ -827,6 +853,15 @@ class ArRenderer(
     private fun drawDemo(viewProjection: FloatArray, anchorMatrix: FloatArray, eye: FloatArray, seconds: Float) {
         val step = guideStep
         if (step == null) { demoScreen = null; return }
+        if (filamentGuides) {
+            // Drawn by the 3D layer; only its label position is needed here.
+            val v = lastView; val pr = lastProjection
+            if (v != null && pr != null) {
+                val top = ArMath.multiply(demoMatrix(anchorMatrix, eye), ArMath.translation(Vec3(0f, 0.32f, 0f)))
+                demoScreen = ArMath.project(Vec3(top[12], top[13], top[14]), v, pr, width, height)
+            }
+            return
+        }
         if (demoSide == 0f) {
             val inv = ArMath.invert(anchorMatrix) ?: return
             val camLocalX = inv[0] * eye[0] + inv[4] * eye[1] + inv[8] * eye[2] + inv[12]
@@ -1171,6 +1206,13 @@ class ArRenderer(
             // The guides sit on the real robot: depth would hide them behind the robot itself.
             meshProgram.depth = null
             drawRealRobotGuides(viewProjection, anchorMatrix, view, seconds, model, floatArrayOf(camera.pose.tx(), camera.pose.ty(), camera.pose.tz()))
+        }
+
+        // The 3D guidance layer (Filament) uses this frame's exact camera and the robot's frame.
+        guidance?.let { g ->
+            val est = frame.lightEstimate
+            val light = if (est.state == com.google.ar.core.LightEstimate.State.VALID) est.pixelIntensity else 0.5f
+            g.frame = GuideFrame(view.copyOf(), projection.copyOf(), anchorMatrix.copyOf(), demoMatrix(anchorMatrix, floatArrayOf(camera.pose.tx(), camera.pose.ty(), camera.pose.tz())), light)
         }
 
         // Step-by-step repair guidance acted out on the robot.

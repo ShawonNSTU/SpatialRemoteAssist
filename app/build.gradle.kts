@@ -72,6 +72,10 @@ kotlin {
 dependencies {
     implementation(project(":core"))
     implementation(libs.arcore)
+    // Filament renders the 3D repair guidance. Its Java API uses no Kotlin; drop the newer
+    // kotlin-stdlib it declares so it doesn't clash with this project's Kotlin.
+    implementation(libs.filament.android) { exclude(group = "org.jetbrains.kotlin") }
+    implementation(libs.filament.gltfio) { exclude(group = "org.jetbrains.kotlin") }
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

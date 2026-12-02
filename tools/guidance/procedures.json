@@ -1,0 +1,1271 @@
+[
+    {
+        "id": "clear-obstruction",
+        "title": "Clear the obstruction",
+        "steps": [
+            {
+                "title": "Inspect the marked area",
+                "instruction": "Point the camera at the area in front of the robot. The expert will circle anything in its path.",
+                "part": "BUMPER",
+                "orientation": "UPRIGHT",
+                "cue": "INSPECT_AREA",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "INSPECT",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 0.36
+                        },
+                        "label": "Check the robot's path",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            },
+            {
+                "title": "Remove the obstruction",
+                "instruction": "Pick up the object the expert marked (a cable, sock or bag strap) and check the bumper moves freely.",
+                "part": "BUMPER",
+                "orientation": "UPRIGHT",
+                "cue": "REMOVE_OBJECT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "SERVICE_PART",
+                "motions": [
+                    {
+                        "kind": "PICK_UP",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 0.36
+                        },
+                        "label": "Pick this up",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.15
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Troubleshooting: when POWERbot is immobilized by an obstacle such as a cord, move it away from the obstacle",
+                "caution": null
+            },
+            {
+                "title": "Restart the robot",
+                "instruction": "Approved restart: the robot clears the error and carries on along its path. Keep the camera on it.",
+                "part": "BUMPER",
+                "orientation": "UPRIGHT",
+                "cue": "RESTART",
+                "verification": "DEVICE_RESTART",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "RESTART",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Restarting",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            }
+        ]
+    },
+    {
+        "id": "clean-filter",
+        "title": "Clean the dustbin and filter",
+        "steps": [
+            {
+                "title": "Turn off the emergency switch",
+                "instruction": "Tilt the robot up and press the emergency switch on its bottom to turn it off. Always turn it off before cleaning.",
+                "part": "DUSTBIN",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · OFF",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: \"You must turn off the emergency switch before cleaning POWERbot\"",
+                "caution": null
+            },
+            {
+                "title": "Take out the dustbin",
+                "instruction": "Press the dustbin button, then lift the dustbin out of the robot.",
+                "part": "DUSTBIN",
+                "orientation": "UPRIGHT",
+                "cue": "PULL_OUT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "PRESS",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.101,
+                            "z": 0.062
+                        },
+                        "label": "Press the dustbin button",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    },
+                    {
+                        "kind": "LIFT_OUT",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.1,
+                            "z": -0.02
+                        },
+                        "label": "Lift the dustbin out",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.09
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the dustbin, step 1: \"Press the button to remove the dustbin\"",
+                "caution": null
+            },
+            {
+                "title": "Remove the dustbin cover",
+                "instruction": "With the dustbin in your hands, take off its cover.",
+                "part": "DUSTBIN",
+                "orientation": "UPRIGHT",
+                "cue": "PULL_OUT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "OPEN_LID",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.1,
+                            "z": -0.02
+                        },
+                        "label": "Take off the cover",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.05
+                    }
+                ],
+                "inHand": true,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the dustbin, step 2",
+                "caution": null
+            },
+            {
+                "title": "Empty the dustbin",
+                "instruction": "Remove the dust from the dustbin and the cyclone unit, over a rubbish bin.",
+                "part": "DUSTBIN",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "EMPTY",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.1,
+                            "z": -0.02
+                        },
+                        "label": "Empty the dust",
+                        "dir": {
+                            "x": 0.0,
+                            "y": -1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.08
+                    }
+                ],
+                "inHand": true,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the dustbin, step 3",
+                "caution": null
+            },
+            {
+                "title": "Wash the dustbin and filter",
+                "instruction": "Detach the cyclone unit from the dustbin cover, then wash the dustbin and the filter. Let them dry completely before refitting.",
+                "part": "FILTER",
+                "orientation": "UPRIGHT",
+                "cue": "PULL_OUT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "SERVICE_PART",
+                "motions": [
+                    {
+                        "kind": "DETACH",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.1,
+                            "z": -0.085
+                        },
+                        "label": "Detach the cyclone unit",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": true,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the dustbin, step 4",
+                "caution": null
+            },
+            {
+                "title": "Reassemble the dustbin",
+                "instruction": "Fit the cyclone unit and the filter back into the cover, then put the cover on the dustbin.",
+                "part": "FILTER",
+                "orientation": "UPRIGHT",
+                "cue": "PUSH_IN",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "PUSH_IN",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.1,
+                            "z": -0.085
+                        },
+                        "label": "Fit back together",
+                        "dir": {
+                            "x": 0.0,
+                            "y": -1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": true,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the dustbin, step 5",
+                "caution": null
+            },
+            {
+                "title": "Put the dustbin back",
+                "instruction": "Reinsert the dustbin into the robot and press it down until it clicks.",
+                "part": "DUSTBIN",
+                "orientation": "UPRIGHT",
+                "cue": "PUSH_IN",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "CLICK_IN",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.1,
+                            "z": -0.02
+                        },
+                        "label": "Push in until it clicks",
+                        "dir": {
+                            "x": 0.0,
+                            "y": -1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.09
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the dustbin, step 6: \"Reinsert the dustbin into the main body until it clicks\"",
+                "caution": null
+            },
+            {
+                "title": "Turn the emergency switch back on",
+                "instruction": "Press the emergency switch on the bottom again to turn the robot back on.",
+                "part": "DUSTBIN",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · ON",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: the emergency switch on the bottom must be on to use POWERbot",
+                "caution": null
+            },
+            {
+                "title": "Run a quick test",
+                "instruction": "The robot runs a short self-test of the filter to confirm the fix.",
+                "part": "FILTER",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "DEVICE_SELF_TEST",
+                "ownerAction": "NONE",
+                "motions": [],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            }
+        ]
+    },
+    {
+        "id": "clean-main-brush",
+        "title": "Clean the brush",
+        "steps": [
+            {
+                "title": "Turn off the emergency switch",
+                "instruction": "Tilt the robot up and press the emergency switch on its bottom to turn it off. Always turn it off before cleaning.",
+                "part": "MAIN_BRUSH",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · OFF",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: \"You must turn off the emergency switch before cleaning POWERbot\"",
+                "caution": null
+            },
+            {
+                "title": "Turn the robot upside down",
+                "instruction": "Put a soft cloth on the floor and place the robot upside down on it.",
+                "part": "MAIN_BRUSH",
+                "orientation": "FLIPPED",
+                "cue": "FLIP_ROBOT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "FLIP_OVER",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Turn over onto a soft cloth",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the Driving wheel, step 2",
+                "caution": null
+            },
+            {
+                "title": "Remove the brush cover",
+                "instruction": "Release the brush cover and lift it off.",
+                "part": "MAIN_BRUSH",
+                "orientation": "FLIPPED",
+                "cue": "PRESS_LATCH",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "PRESS",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 0.135
+                        },
+                        "label": "Release the cover",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    },
+                    {
+                        "kind": "LIFT_OUT",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 0.135
+                        },
+                        "label": "Lift the cover off",
+                        "dir": {
+                            "x": 0.0,
+                            "y": -1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the brush, step 1",
+                "caution": null
+            },
+            {
+                "title": "Remove the brush",
+                "instruction": "Lift the brush out of its slot, one end first.",
+                "part": "MAIN_BRUSH",
+                "orientation": "FLIPPED",
+                "cue": "PULL_OUT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "LIFT_OUT",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.004,
+                            "z": 0.135
+                        },
+                        "label": "Lift the brush out",
+                        "dir": {
+                            "x": 0.0,
+                            "y": -1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.07
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the brush, step 2",
+                "caution": null
+            },
+            {
+                "title": "Clean the brush",
+                "instruction": "Remove hair and threads from the brush with a blunt rod or tweezers, then clean the auto shutter tool.",
+                "part": "MAIN_BRUSH",
+                "orientation": "FLIPPED",
+                "cue": "CUT_HAIR",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "SERVICE_PART",
+                "motions": [
+                    {
+                        "kind": "CLEAN",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.004,
+                            "z": 0.135
+                        },
+                        "label": "Remove hair and threads",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": true,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the brush, steps 3-4",
+                "caution": null
+            },
+            {
+                "title": "Refit the brush",
+                "instruction": "Put the brush back into its slot.",
+                "part": "MAIN_BRUSH",
+                "orientation": "FLIPPED",
+                "cue": "PUSH_IN",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "PUSH_IN",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.004,
+                            "z": 0.135
+                        },
+                        "label": "Put the brush back",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.07
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the brush, step 5",
+                "caution": null
+            },
+            {
+                "title": "Refit the brush cover",
+                "instruction": "Put the brush cover back and press it until it clicks.",
+                "part": "MAIN_BRUSH",
+                "orientation": "FLIPPED",
+                "cue": "PUSH_IN",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "CLICK_IN",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 0.135
+                        },
+                        "label": "Press until it clicks",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the brush, step 6",
+                "caution": "If the brush or its cover isn't fitted correctly, the floor can be scratched or the robot can malfunction."
+            },
+            {
+                "title": "Turn the robot back over",
+                "instruction": "Set the robot upright on the floor.",
+                "part": "MAIN_BRUSH",
+                "orientation": "UPRIGHT",
+                "cue": "FLIP_ROBOT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "FLIP_BACK",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Turn upright",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            },
+            {
+                "title": "Turn the emergency switch back on",
+                "instruction": "Press the emergency switch on the bottom again to turn the robot back on.",
+                "part": "MAIN_BRUSH",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · ON",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: the emergency switch on the bottom must be on to use POWERbot",
+                "caution": null
+            },
+            {
+                "title": "Run a quick test",
+                "instruction": "The robot runs a short self-test of the main brush to confirm the fix.",
+                "part": "MAIN_BRUSH",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "DEVICE_SELF_TEST",
+                "ownerAction": "NONE",
+                "motions": [],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            }
+        ]
+    },
+    {
+        "id": "clean-drive-wheels",
+        "title": "Clean the drive wheels",
+        "steps": [
+            {
+                "title": "Take out the dustbin",
+                "instruction": "Press the dustbin button, then lift the dustbin out of the robot.",
+                "part": "DUSTBIN",
+                "orientation": "UPRIGHT",
+                "cue": "PULL_OUT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "PRESS",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.101,
+                            "z": 0.062
+                        },
+                        "label": "Press the dustbin button",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    },
+                    {
+                        "kind": "LIFT_OUT",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.1,
+                            "z": -0.02
+                        },
+                        "label": "Lift the dustbin out",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.09
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the Driving wheel, step 1",
+                "caution": null
+            },
+            {
+                "title": "Turn the robot upside down",
+                "instruction": "Put a soft cloth on the floor and place the robot upside down on it.",
+                "part": "LEFT_WHEEL",
+                "orientation": "FLIPPED",
+                "cue": "FLIP_ROBOT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "FLIP_OVER",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Turn over onto a soft cloth",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the Driving wheel, step 2",
+                "caution": null
+            },
+            {
+                "title": "Turn off the emergency switch",
+                "instruction": "With the robot upside down, press the emergency switch on its bottom to turn it off.",
+                "part": "LEFT_WHEEL",
+                "orientation": "FLIPPED",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · OFF",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the Driving wheel, step 3",
+                "caution": null
+            },
+            {
+                "title": "Clear the wheels",
+                "instruction": "Turn each wheel by hand and remove anything caught in it with a blunt rod or tweezers.",
+                "part": "LEFT_WHEEL",
+                "orientation": "FLIPPED",
+                "cue": "CUT_HAIR",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "SERVICE_PART",
+                "motions": [
+                    {
+                        "kind": "CLEAN",
+                        "at": {
+                            "x": -0.125,
+                            "y": 0.0,
+                            "z": -0.01
+                        },
+                        "label": "Left wheel · remove threads",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    },
+                    {
+                        "kind": "CLEAN",
+                        "at": {
+                            "x": 0.125,
+                            "y": 0.0,
+                            "z": -0.01
+                        },
+                        "label": "Right wheel · remove threads",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the Driving wheel, step 4",
+                "caution": null
+            },
+            {
+                "title": "Turn the robot back over",
+                "instruction": "Set the robot upright on the floor.",
+                "part": "LEFT_WHEEL",
+                "orientation": "UPRIGHT",
+                "cue": "FLIP_ROBOT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "FLIP_BACK",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Turn upright",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            },
+            {
+                "title": "Put the dustbin back",
+                "instruction": "Reinsert the dustbin into the robot and press it down until it clicks.",
+                "part": "DUSTBIN",
+                "orientation": "UPRIGHT",
+                "cue": "PUSH_IN",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "CLICK_IN",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.1,
+                            "z": -0.02
+                        },
+                        "label": "Push in until it clicks",
+                        "dir": {
+                            "x": 0.0,
+                            "y": -1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.09
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the dustbin, step 6: \"Reinsert the dustbin into the main body until it clicks\"",
+                "caution": null
+            },
+            {
+                "title": "Turn the emergency switch back on",
+                "instruction": "Press the emergency switch on the bottom again to turn the robot back on.",
+                "part": "LEFT_WHEEL",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · ON",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: the emergency switch on the bottom must be on to use POWERbot",
+                "caution": null
+            },
+            {
+                "title": "Run a quick test",
+                "instruction": "The robot runs a short self-test of the left wheel to confirm the fix.",
+                "part": "LEFT_WHEEL",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "DEVICE_SELF_TEST",
+                "ownerAction": "NONE",
+                "motions": [],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            }
+        ]
+    },
+    {
+        "id": "clean-caster-wheel",
+        "title": "Clear the front wheel",
+        "steps": [
+            {
+                "title": "Turn off the emergency switch",
+                "instruction": "Tilt the robot up and press the emergency switch on its bottom to turn it off. Always turn it off before cleaning.",
+                "part": "CASTER_WHEEL",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · OFF",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: \"You must turn off the emergency switch before cleaning POWERbot\"",
+                "caution": null
+            },
+            {
+                "title": "Turn the robot upside down",
+                "instruction": "Put a soft cloth on the floor and place the robot upside down on it.",
+                "part": "CASTER_WHEEL",
+                "orientation": "FLIPPED",
+                "cue": "FLIP_ROBOT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "FLIP_OVER",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Turn over onto a soft cloth",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the Driving wheel, step 2",
+                "caution": null
+            },
+            {
+                "title": "Clear the small wheel",
+                "instruction": "Turn the small wheel by hand and remove hair or threads around it with a blunt rod or tweezers.",
+                "part": "CASTER_WHEEL",
+                "orientation": "FLIPPED",
+                "cue": "CUT_HAIR",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "SERVICE_PART",
+                "motions": [
+                    {
+                        "kind": "CLEAN",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": -0.13
+                        },
+                        "label": "Remove hair and threads",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Troubleshooting: remove foreign matter caught in the wheels with the emergency switch off",
+                "caution": null
+            },
+            {
+                "title": "Turn the robot back over",
+                "instruction": "Set the robot upright on the floor.",
+                "part": "CASTER_WHEEL",
+                "orientation": "UPRIGHT",
+                "cue": "FLIP_ROBOT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "FLIP_BACK",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Turn upright",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            },
+            {
+                "title": "Turn the emergency switch back on",
+                "instruction": "Press the emergency switch on the bottom again to turn the robot back on.",
+                "part": "CASTER_WHEEL",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · ON",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: the emergency switch on the bottom must be on to use POWERbot",
+                "caution": null
+            }
+        ]
+    },
+    {
+        "id": "clear-camera",
+        "title": "Clean the camera",
+        "steps": [
+            {
+                "title": "Wipe the camera",
+                "instruction": "Wipe the camera window gently with a soft, dry cloth. Do not use water or cleaning solutions.",
+                "part": "NAV_CAMERA",
+                "orientation": "UPRIGHT",
+                "cue": "WIPE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "SERVICE_PART",
+                "motions": [
+                    {
+                        "kind": "WIPE",
+                        "at": {
+                            "x": 0.098,
+                            "y": 0.099,
+                            "z": 0.055
+                        },
+                        "label": "Wipe gently, dry cloth",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the sensors and the camera",
+                "caution": null
+            },
+            {
+                "title": "Run a quick test",
+                "instruction": "The robot runs a short self-test of the navigation camera to confirm the fix.",
+                "part": "NAV_CAMERA",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "DEVICE_SELF_TEST",
+                "ownerAction": "NONE",
+                "motions": [],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            }
+        ]
+    },
+    {
+        "id": "wipe-cliff-sensors",
+        "title": "Wipe the cliff sensors",
+        "steps": [
+            {
+                "title": "Turn off the emergency switch",
+                "instruction": "Tilt the robot up and press the emergency switch on its bottom to turn it off. Always turn it off before cleaning.",
+                "part": "CLIFF_SENSORS",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · OFF",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: \"You must turn off the emergency switch before cleaning POWERbot\"",
+                "caution": null
+            },
+            {
+                "title": "Turn the robot upside down",
+                "instruction": "Put a soft cloth on the floor and place the robot upside down on it.",
+                "part": "CLIFF_SENSORS",
+                "orientation": "FLIPPED",
+                "cue": "FLIP_ROBOT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "FLIP_OVER",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Turn over onto a soft cloth",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the Driving wheel, step 2",
+                "caution": null
+            },
+            {
+                "title": "Wipe the sensors",
+                "instruction": "Wipe each cliff sensor window gently with a soft, dry cloth. Do not use water or cleaning solutions.",
+                "part": "CLIFF_SENSORS",
+                "orientation": "FLIPPED",
+                "cue": "WIPE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "SERVICE_PART",
+                "motions": [
+                    {
+                        "kind": "WIPE",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.0,
+                            "z": 0.165
+                        },
+                        "label": "Wipe gently, dry cloth",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual, Cleaning the sensors and the camera",
+                "caution": null
+            },
+            {
+                "title": "Turn the robot back over",
+                "instruction": "Set the robot upright on the floor.",
+                "part": "CLIFF_SENSORS",
+                "orientation": "UPRIGHT",
+                "cue": "FLIP_ROBOT",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "FLIP_BACK",
+                        "at": {
+                            "x": 0.0,
+                            "y": 0.05,
+                            "z": 0.0
+                        },
+                        "label": "Turn upright",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.06
+                    }
+                ],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            },
+            {
+                "title": "Turn the emergency switch back on",
+                "instruction": "Press the emergency switch on the bottom again to turn the robot back on.",
+                "part": "CLIFF_SENSORS",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "USER_CONFIRM",
+                "ownerAction": "NONE",
+                "motions": [
+                    {
+                        "kind": "SWITCH",
+                        "at": {
+                            "x": 0.09,
+                            "y": 0.0,
+                            "z": -0.05
+                        },
+                        "label": "Emergency switch (underneath) · ON",
+                        "dir": {
+                            "x": 0.0,
+                            "y": 1.0,
+                            "z": 0.0
+                        },
+                        "travelM": 0.02
+                    }
+                ],
+                "inHand": false,
+                "source": "Samsung POWERbot VR7000 user manual: the emergency switch on the bottom must be on to use POWERbot",
+                "caution": null
+            },
+            {
+                "title": "Run a quick test",
+                "instruction": "The robot runs a short self-test of the cliff sensors to confirm the fix.",
+                "part": "CLIFF_SENSORS",
+                "orientation": "UPRIGHT",
+                "cue": "NONE",
+                "verification": "DEVICE_SELF_TEST",
+                "ownerAction": "NONE",
+                "motions": [],
+                "inHand": false,
+                "source": "",
+                "caution": null
+            }
+        ]
+    }
+]

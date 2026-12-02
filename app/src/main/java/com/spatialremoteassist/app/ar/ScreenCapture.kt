@@ -25,7 +25,21 @@ class ScreenCapture(private val targetWidth: Int = 640) {
     private var buffer: ByteBuffer? = null
 
     /** A top-down RGBA buffer of the view and its size, or null if the view isn't showing. */
-    suspend fun capture(view: SurfaceView, width: Int = targetWidth, decorate: ((Canvas, Float) -> Unit)? = null): Triple<ByteBuffer, Int, Int>? {
+    private var overlayBitmap: Bitmap? = null
+
+    /** Copies one surface into [into] (scaled), on the capture thread. */
+    private suspend fun copy(view: SurfaceView, into: Bitmap): Boolean = suspendCancellableCoroutine { cont ->
+        try {
+            PixelCopy.request(view, into, { result -> if (cont.isActive) cont.resume(result == PixelCopy.SUCCESS) }, handler)
+        } catch (t: Throwable) {
+            if (cont.isActive) cont.resume(false)
+        }
+    }
+
+    /**
+     * [overlay]: a transparent surface drawn above the AR view (the 3D guidance), composited in.
+     */
+    suspend fun capture(view: SurfaceView, width: Int = targetWidth, decorate: ((Canvas, Float) -> Unit)? = null, overlay: SurfaceView? = null): Triple<ByteBuffer, Int, Int>? {
         if (!view.isAttachedToWindow || view.width <= 1 || view.height <= 1) return null
         if (view.holder.surface?.isValid != true) return null
         // Multiples of 16 keep video encoders happy.
@@ -36,10 +50,14 @@ class ScreenCapture(private val targetWidth: Int = 640) {
         val buf = buffer?.takeIf { it.capacity() == w * h * 4 }
             ?: ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder()).also { buffer = it }
         val scale = w.toFloat() / view.width
+        val ov = overlay?.takeIf { it.isAttachedToWindow && it.holder.surface?.isValid == true }
+        val overlayBmp = ov?.let { overlayBitmap?.takeIf { b -> b.width == w && b.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b -> overlayBitmap = b } }
+        val overlayOk = if (ov != null && overlayBmp != null) copy(ov, overlayBmp) else false
         val ok = suspendCancellableCoroutine { cont ->
             try {
                 PixelCopy.request(view, bmp, { result ->
                     val good = result == PixelCopy.SUCCESS && runCatching {
+                        if (overlayOk && overlayBmp != null) Canvas(bmp).drawBitmap(overlayBmp, 0f, 0f, null)
                         decorate?.invoke(Canvas(bmp), scale)
                         buf.clear(); bmp.copyPixelsToBuffer(buf); buf.position(0)
                     }.isSuccess
@@ -53,8 +71,8 @@ class ScreenCapture(private val targetWidth: Int = 640) {
     }
 
     /** One full-size still (for the resolution note). */
-    suspend fun still(view: SurfaceView, width: Int = 1080, decorate: ((Canvas, Float) -> Unit)? = null): Bitmap? {
-        val (buf, w, h) = capture(view, width, decorate) ?: return null
+    suspend fun still(view: SurfaceView, width: Int = 1080, decorate: ((Canvas, Float) -> Unit)? = null, overlay: SurfaceView? = null): Bitmap? {
+        val (buf, w, h) = capture(view, width, decorate, overlay) ?: return null
         return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(buf) }
     }
 
