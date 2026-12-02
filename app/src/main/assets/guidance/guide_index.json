@@ -1,0 +1,277 @@
+{
+ "fps": 24,
+ "procedures": {
+  "clear-obstruction": [
+   {
+    "start": 0.0,
+    "end": 3.4583,
+    "title": "Inspect the marked area",
+    "inHand": false
+   },
+   {
+    "start": 3.4583,
+    "end": 6.9167,
+    "title": "Remove the obstruction",
+    "inHand": false
+   },
+   {
+    "start": 6.9167,
+    "end": 10.375,
+    "title": "Restart the robot",
+    "inHand": false
+   }
+  ],
+  "clean-filter": [
+   {
+    "start": 10.375,
+    "end": 13.8333,
+    "title": "Turn off the emergency switch",
+    "inHand": false
+   },
+   {
+    "start": 13.8333,
+    "end": 20.0833,
+    "title": "Take out the dustbin",
+    "inHand": false
+   },
+   {
+    "start": 20.0833,
+    "end": 23.5417,
+    "title": "Remove the dustbin cover",
+    "inHand": true
+   },
+   {
+    "start": 23.5417,
+    "end": 27.0,
+    "title": "Empty the dustbin",
+    "inHand": true
+   },
+   {
+    "start": 27.0,
+    "end": 30.4583,
+    "title": "Wash the dustbin and filter",
+    "inHand": true
+   },
+   {
+    "start": 30.4583,
+    "end": 33.9167,
+    "title": "Reassemble the dustbin",
+    "inHand": true
+   },
+   {
+    "start": 33.9167,
+    "end": 37.375,
+    "title": "Put the dustbin back",
+    "inHand": false
+   },
+   {
+    "start": 37.375,
+    "end": 40.8333,
+    "title": "Turn the emergency switch back on",
+    "inHand": false
+   },
+   {
+    "start": 40.8333,
+    "end": 44.2917,
+    "title": "Run a quick test",
+    "inHand": false
+   }
+  ],
+  "clean-main-brush": [
+   {
+    "start": 44.2917,
+    "end": 47.75,
+    "title": "Turn off the emergency switch",
+    "inHand": false
+   },
+   {
+    "start": 47.75,
+    "end": 51.2083,
+    "title": "Turn the robot upside down",
+    "inHand": false
+   },
+   {
+    "start": 51.2083,
+    "end": 57.4583,
+    "title": "Remove the brush cover",
+    "inHand": false
+   },
+   {
+    "start": 57.4583,
+    "end": 60.9167,
+    "title": "Remove the brush",
+    "inHand": false
+   },
+   {
+    "start": 60.9167,
+    "end": 64.375,
+    "title": "Clean the brush",
+    "inHand": true
+   },
+   {
+    "start": 64.375,
+    "end": 67.8333,
+    "title": "Refit the brush",
+    "inHand": false
+   },
+   {
+    "start": 67.8333,
+    "end": 71.2917,
+    "title": "Refit the brush cover",
+    "inHand": false
+   },
+   {
+    "start": 71.2917,
+    "end": 74.75,
+    "title": "Turn the robot back over",
+    "inHand": false
+   },
+   {
+    "start": 74.75,
+    "end": 78.2083,
+    "title": "Turn the emergency switch back on",
+    "inHand": false
+   },
+   {
+    "start": 78.2083,
+    "end": 81.6667,
+    "title": "Run a quick test",
+    "inHand": false
+   }
+  ],
+  "clean-drive-wheels": [
+   {
+    "start": 81.6667,
+    "end": 87.9167,
+    "title": "Take out the dustbin",
+    "inHand": false
+   },
+   {
+    "start": 87.9167,
+    "end": 91.375,
+    "title": "Turn the robot upside down",
+    "inHand": false
+   },
+   {
+    "start": 91.375,
+    "end": 94.8333,
+    "title": "Turn off the emergency switch",
+    "inHand": false
+   },
+   {
+    "start": 94.8333,
+    "end": 101.0833,
+    "title": "Clear the wheels",
+    "inHand": false
+   },
+   {
+    "start": 101.0833,
+    "end": 104.5417,
+    "title": "Turn the robot back over",
+    "inHand": false
+   },
+   {
+    "start": 104.5417,
+    "end": 108.0,
+    "title": "Put the dustbin back",
+    "inHand": false
+   },
+   {
+    "start": 108.0,
+    "end": 111.4583,
+    "title": "Turn the emergency switch back on",
+    "inHand": false
+   },
+   {
+    "start": 111.4583,
+    "end": 114.9167,
+    "title": "Run a quick test",
+    "inHand": false
+   }
+  ],
+  "clean-caster-wheel": [
+   {
+    "start": 114.9167,
+    "end": 118.375,
+    "title": "Turn off the emergency switch",
+    "inHand": false
+   },
+   {
+    "start": 118.375,
+    "end": 121.8333,
+    "title": "Turn the robot upside down",
+    "inHand": false
+   },
+   {
+    "start": 121.8333,
+    "end": 125.2917,
+    "title": "Clear the small wheel",
+    "inHand": false
+   },
+   {
+    "start": 125.2917,
+    "end": 128.75,
+    "title": "Turn the robot back over",
+    "inHand": false
+   },
+   {
+    "start": 128.75,
+    "end": 132.2083,
+    "title": "Turn the emergency switch back on",
+    "inHand": false
+   }
+  ],
+  "clear-camera": [
+   {
+    "start": 132.2083,
+    "end": 135.6667,
+    "title": "Wipe the camera",
+    "inHand": false
+   },
+   {
+    "start": 135.6667,
+    "end": 139.125,
+    "title": "Run a quick test",
+    "inHand": false
+   }
+  ],
+  "wipe-cliff-sensors": [
+   {
+    "start": 139.125,
+    "end": 142.5833,
+    "title": "Turn off the emergency switch",
+    "inHand": false
+   },
+   {
+    "start": 142.5833,
+    "end": 146.0417,
+    "title": "Turn the robot upside down",
+    "inHand": false
+   },
+   {
+    "start": 146.0417,
+    "end": 149.5,
+    "title": "Wipe the sensors",
+    "inHand": false
+   },
+   {
+    "start": 149.5,
+    "end": 152.9583,
+    "title": "Turn the robot back over",
+    "inHand": false
+   },
+   {
+    "start": 152.9583,
+    "end": 156.4167,
+    "title": "Turn the emergency switch back on",
+    "inHand": false
+   },
+   {
+    "start": 156.4167,
+    "end": 159.875,
+    "title": "Run a quick test",
+    "inHand": false
+   }
+  ]
+ }
+}
