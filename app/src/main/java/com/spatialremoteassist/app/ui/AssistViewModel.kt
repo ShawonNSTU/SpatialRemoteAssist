@@ -202,8 +202,39 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startGuidedFix() {
         val id = diagnosis.value?.primary?.cause?.procedureId ?: return
-        val procedure = RepairProcedures.byId(id) ?: return
+        startGuide(id)
+    }
+
+    // ---- step-by-step AR guidance, started by the technician or sent by the expert ----
+
+    private val _guideOffer = MutableStateFlow<RobotPart?>(null)
+    /** A part the expert just marked, with a procedure the technician can follow ("Show me how"). */
+    val guideOffer: StateFlow<RobotPart?> = _guideOffer.asStateFlow()
+    private val _guideNotice = MutableStateFlow<String?>(null)
+    /** A short notice when the expert sends guidance. */
+    val guideNotice: StateFlow<String?> = _guideNotice.asStateFlow()
+
+    fun startGuide(procedureId: String, byExpert: Boolean = false) {
+        val procedure = RepairProcedures.byId(procedureId) ?: return
         _fix.value = GuidedFixSession(procedure, graph.gateway, graph.world)
+        _guideOffer.value = null
+        log(if (byExpert) "Expert sent step-by-step AR guidance: ${procedure.title}" else "Started AR guidance: ${procedure.title}")
+        if (byExpert) {
+            _guideNotice.value = "Expert: follow the AR steps to ${procedure.title.lowercase()}"
+            viewModelScope.launch { kotlinx.coroutines.delay(6_000); _guideNotice.value = null }
+        }
+    }
+
+    fun acceptGuideOffer() {
+        val part = _guideOffer.value ?: return
+        RepairProcedures.forPart(part)?.let { startGuide(it.id) }
+    }
+
+    fun dismissGuideOffer() { _guideOffer.value = null }
+
+    /** Expert: guide the technician through [procedureId] in their AR view. */
+    fun sendGuide(procedureId: String, part: RobotPart? = null) {
+        _session.value?.send(SessionMessage.GuideRequest(procedureId, part))
     }
 
     fun completeStep() { _fix.value?.let { f -> viewModelScope.launch { f.completeCurrentStep() } } }
@@ -335,6 +366,7 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
             }
             is SessionMessage.Leave -> if (_call.value?.remoteId == m.participantId) endCall(notify = false)
             is SessionMessage.MarkRequest -> if (_role.value == Role.OWNER_PHONE) _markRequests.tryEmit(m)
+            is SessionMessage.GuideRequest -> if (_role.value == Role.OWNER_PHONE) startGuide(m.procedureId, byExpert = true)
             is SessionMessage.SketchRequest -> if (_role.value == Role.OWNER_PHONE) {
                 sketchAuthors[m.id] = e.from
                 _sketchRequests.tryEmit(m)
@@ -391,6 +423,8 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
         val part = ArMath.nearestPart(point, orientation.value)
         annotate(point, part, label)
         log("Expert marked \"$label\"${part?.let { " on the ${it.displayName.lowercase()}" } ?: ""}")
+        // Offer the steps for the marked part (unless a repair is already being guided).
+        if (part != null && _fix.value == null && RepairProcedures.forPart(part) != null) _guideOffer.value = part
     }
 
     // ---- expert drawings ----

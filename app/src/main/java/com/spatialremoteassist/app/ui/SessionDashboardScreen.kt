@@ -212,8 +212,27 @@ fun SessionDashboardScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         Text("${procedure.title} · step ${step.stepIndex + 1} of ${procedure.steps.size}", color = Palette.Muted, fontSize = 13.sp)
                         Text(if (step.status == FixStatus.DONE) "Fixed" else current?.title.orEmpty(), color = Palette.Text, fontSize = if (isExpert) 16.sp else 22.sp, fontWeight = FontWeight.Bold)
                         if (!isExpert && current != null && step.status != FixStatus.DONE) Text(current.instruction, color = Palette.Muted, fontSize = 16.sp, lineHeight = 24.sp)
+                        if (isExpert && current != null && step.status != FixStatus.DONE && current.motions.isNotEmpty()) {
+                            Text("AR shows: " + current.motions.joinToString(" → ") { it.label }, color = Palette.Accent, fontSize = 13.sp)
+                        }
                         if (step.status == FixStatus.NEEDS_HELP || step.status == FixStatus.RETRY) Text("The robot's check failed", color = Palette.FaultSoft, fontSize = 13.sp)
                     }
+                }
+            }
+            if (isExpert) SectionCard("Guide the technician in AR") {
+                // The diagnosis's repair, plus one for each part the expert marked on the video.
+                val options = buildList {
+                    diagnosis?.primary?.cause?.procedureId?.let { add(it to null) }
+                    state?.annotations.orEmpty().mapNotNull { a -> a.part?.let { p -> RepairProcedures.forPart(p)?.let { it.id to p } } }.forEach { add(it) }
+                }.distinctBy { it.first }
+                if (options.isEmpty()) Text("Tap a part on the video to mark it, then send the steps.", color = Palette.Muted, fontSize = 13.sp)
+                options.forEach { (id, part) ->
+                    val procedure = RepairProcedures.byId(id) ?: return@forEach
+                    val active = state?.step?.let { it.procedureId == id && it.status != FixStatus.DONE } == true
+                    SecondaryButton(
+                        (if (active) "Guiding: " else "Show how: ") + procedure.title + (part?.let { " (${it.displayName})" } ?: "") + " · ${procedure.steps.size} steps",
+                        { vm.sendGuide(id, part) }, Modifier.fillMaxWidth(), enabled = !active,
+                    )
                 }
             }
             if (isExpert) SectionCard("Expert actions") {

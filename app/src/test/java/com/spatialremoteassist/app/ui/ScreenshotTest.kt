@@ -8,6 +8,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.spatialremoteassist.app.SpatialRemoteAssistApp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -118,6 +120,45 @@ class ScreenshotTest {
         waitFor { tablet.session.value?.state?.telemetry != null && tablet.session.value?.state?.diagnosis != null }
         shoot("5-tablet-guide-screen") { SessionDashboardScreen(tablet) {} }
         tablet.leaveSession(); host.leaveSession()
+    }
+
+    /**
+     * The core of remote assistance, end to end over a real local session: the expert marks a
+     * part on the live video, the technician is offered its steps, the expert sends the guide,
+     * the technician's AR runs the manual's procedure and the expert follows each step.
+     */
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-mdpi")
+    fun expertMarkSendsStepByStepGuidance() {
+        val tech = vm()
+        assumeFalse(tech.isExpertApp)
+        waitFor { tech.snapshot.value != null }
+        tech.startOwnerSession(asTablet = false, code = null)
+        waitFor { tech.session.value?.connection == com.spatialremoteassist.app.net.Connection.CONNECTED }
+        val code = tech.session.value!!.code
+        val port = tech.session.value!!.port
+        val expert = vm()
+        expert.joinAsExpert(code, "Expert", manualAddress = "127.0.0.1:$port")
+        waitFor { expert.session.value?.state?.participants?.size == 2 }
+
+        // The expert's tap lands on the dust bin (the AR turns the tap into this point on the robot).
+        tech.markOnRobot(com.spatialremoteassist.core.model.RobotPart.DUSTBIN.local, "Check the bin")
+        assertEquals(com.spatialremoteassist.core.model.RobotPart.DUSTBIN, tech.guideOffer.value)
+        waitFor { expert.session.value?.state?.annotations?.any { it.part == com.spatialremoteassist.core.model.RobotPart.DUSTBIN } == true }
+
+        expert.sendGuide("clean-filter", com.spatialremoteassist.core.model.RobotPart.DUSTBIN)
+        waitFor { tech.fix.value?.procedure?.id == "clean-filter" }
+        val first = tech.fix.value!!.step
+        assertEquals("Turn off the emergency switch", first.title)
+        assertTrue(first.motions.isNotEmpty())
+        assertEquals(null, tech.guideOffer.value)
+        waitFor { expert.session.value?.state?.step?.procedureId == "clean-filter" }
+
+        tech.completeStep()
+        waitFor { expert.session.value?.state?.step?.stepIndex == 1 && tech.fix.value?.stepIndex == 1 }
+        assertEquals("Take out the dustbin", tech.fix.value!!.step.title)
+        shoot("7-expert-guiding") { SessionDashboardScreen(expert) {} }
+        expert.leaveSession(); tech.leaveSession()
     }
 
     @Test

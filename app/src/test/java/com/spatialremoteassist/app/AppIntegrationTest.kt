@@ -178,10 +178,12 @@ class AppIntegrationTest {
     fun `AR view shows the robot the way it lies before and after a flip step`() {
         val p = RepairProcedures.byId("clean-main-brush")!!
         fun at(i: Int, status: FixStatus = FixStatus.IN_PROGRESS) = AssistViewModel.displayedOrientation(GuidedFixState(p, i, status))
-        assertEquals(RobotOrientation.UPRIGHT, at(0)) // "flip it" step: still upright
-        assertEquals(RobotOrientation.FLIPPED, at(1))
-        assertEquals(RobotOrientation.FLIPPED, at(4)) // "turn it back" step: still flipped
-        assertEquals(RobotOrientation.UPRIGHT, at(5))
-        assertEquals(RobotOrientation.UPRIGHT, at(5, FixStatus.DONE))
+        // 0 switch off · 1 turn upside down · 2-6 brush work · 7 turn back over · 8 switch on · 9 test
+        assertEquals(RobotOrientation.UPRIGHT, at(0))
+        assertEquals(RobotOrientation.UPRIGHT, at(1)) // "turn it over" step: still upright
+        assertEquals(RobotOrientation.FLIPPED, at(2))
+        assertEquals(RobotOrientation.FLIPPED, at(7)) // "turn it back" step: still upside down
+        assertEquals(RobotOrientation.UPRIGHT, at(8))
+        assertEquals(RobotOrientation.UPRIGHT, at(9, FixStatus.DONE))
     }
 }

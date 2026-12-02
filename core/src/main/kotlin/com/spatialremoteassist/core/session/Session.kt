@@ -148,6 +148,13 @@ sealed interface SessionMessage {
     @Serializable @SerialName("markRequest")
     data class MarkRequest(val u: Float, val v: Float, val label: String) : SessionMessage
 
+    /**
+     * Expert asks the technician's AR to guide a repair step by step, e.g. for a part they just
+     * marked on the video.
+     */
+    @Serializable @SerialName("guideRequest")
+    data class GuideRequest(val procedureId: String, val part: RobotPart? = null) : SessionMessage
+
     /** WebRTC call setup, delivered only to [to]. */
     @Serializable @SerialName("rtc")
     data class RtcSignal(
@@ -202,7 +209,7 @@ data class SessionState(
         is SessionMessage.ExpertRequest -> this
         is SessionMessage.ActionResult -> copy(lastResult = m)
         is SessionMessage.Chat -> copy(chat = (chat + ChatLine(e.from, m.text, e.sentAtMs)).takeLast(50))
-        is SessionMessage.MarkRequest, is SessionMessage.RtcSignal -> this
+        is SessionMessage.MarkRequest, is SessionMessage.RtcSignal, is SessionMessage.GuideRequest -> this
     }
 
     fun participant(id: String) = participants.firstOrNull { it.id == id }

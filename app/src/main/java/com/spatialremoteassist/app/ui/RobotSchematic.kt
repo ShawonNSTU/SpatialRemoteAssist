@@ -115,23 +115,26 @@ fun RobotSchematic(
     }
 }
 
+/** The VR7000's D-shaped outline (round back, straight front) on screen, grown by [growM]. */
+private fun dPath(m: SchematicMapping, inset: Float = 0f): androidx.compose.ui.graphics.Path =
+    androidx.compose.ui.graphics.Path().apply {
+        com.spatialremoteassist.core.ar.RobotShape.outline(inset).forEachIndexed { i, o ->
+            val p = m.toScreen(com.spatialremoteassist.core.model.Vec3(o[0], 0f, o[1]))
+            if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
+        }
+        close()
+    }
+
 private fun DrawScope.drawBody(m: SchematicMapping) {
-    val r = SchematicMapping.RADIUS_M * m.scale
     val upright = m.orientation == RobotOrientation.UPRIGHT
     if (upright) {
-        // POWERbot from above: brushed silver rim, glossy black top, raised plate and dust bin.
-        drawCircle(Color(0xFFAEB3B8), radius = r, center = m.centre)
-        drawCircle(Color(0xFF15171A), radius = r * 0.66f, center = m.centre)
-        val plateTl = m.toScreen(com.spatialremoteassist.core.model.Vec3(0.085f, 0f, -0.07f))
-        val plateBr = m.toScreen(com.spatialremoteassist.core.model.Vec3(-0.085f, 0f, 0.04f))
-        drawRoundRect(Color(0xFF22262A), plateTl, Size(plateBr.x - plateTl.x, plateBr.y - plateTl.y), CornerRadius(12f))
-        listOf(-0.04f, 0f, 0.04f).forEach { x ->
-            drawCircle(Color(0xFFDDE1E5), radius = 0.011f * m.scale, center = m.toScreen(com.spatialremoteassist.core.model.Vec3(x, 0f, 0.085f)), style = Stroke(2f))
-        }
+        // POWERbot VR7000 from above: titanium rim round the D shape, black lid.
+        drawPath(dPath(m), Color(0xFFAEB3B8))
+        drawPath(dPath(m, inset = 0.03f), Color(0xFF15171A))
     } else {
-        drawCircle(Color(0xFF23282D), radius = r, center = m.centre)
+        drawPath(dPath(m), Color(0xFF23282D))
     }
-    drawCircle(Palette.Accent, radius = r + 10f, center = m.centre, style = Stroke(width = 3f))
+    drawPath(dPath(m, inset = -0.012f), Palette.Accent, style = Stroke(width = 3f))
 }
 
 private fun DrawScope.drawPart(part: RobotPart, m: SchematicMapping) {
@@ -139,8 +142,8 @@ private fun DrawScope.drawPart(part: RobotPart, m: SchematicMapping) {
     val s = m.scale
     val dark = Color(0xFF111417)
     when (part) {
-        RobotPart.DUSTBIN -> drawRoundRect(Color(0xFF0C0D0F), Offset(c.x - 0.075f * s, c.y - 0.045f * s), Size(0.15f * s, 0.09f * s), CornerRadius(10f))
-        RobotPart.NAV_CAMERA -> drawCircle(Color(0xFF3A4651), radius = 0.012f * s, center = c)
+        RobotPart.DUSTBIN -> drawRoundRect(Color(0xFF0C0D0F), Offset(c.x - 0.055f * s, c.y - 0.09f * s), Size(0.11f * s, 0.18f * s), CornerRadius(12f))
+        RobotPart.NAV_CAMERA -> drawRoundRect(Color(0xFF2A3A48), Offset(c.x - 0.022f * s, c.y - 0.035f * s), Size(0.045f * s, 0.07f * s), CornerRadius(8f))
         RobotPart.MAIN_BRUSH -> drawRoundRect(Color(0xFF8A8F94), Offset(c.x - 0.12f * s, c.y - 0.025f * s), Size(0.24f * s, 0.05f * s), CornerRadius(8f))
         RobotPart.LEFT_WHEEL, RobotPart.RIGHT_WHEEL -> drawRoundRect(dark, Offset(c.x - 0.016f * s, c.y - 0.045f * s), Size(0.032f * s, 0.09f * s), CornerRadius(6f))
         RobotPart.CASTER_WHEEL -> drawCircle(dark, radius = 0.016f * s, center = c)

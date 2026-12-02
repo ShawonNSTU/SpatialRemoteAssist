@@ -40,6 +40,18 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
+/** The movement the AR is showing: where (on screen), which way, what, and how far along. */
+data class GuideCue(
+    val at: ScreenPoint,
+    val to: ScreenPoint,
+    val kind: com.spatialremoteassist.core.guide.MotionKind,
+    val label: String,
+    val progress: Float,
+    val index: Int,
+    val count: Int,
+    val inHand: Boolean,
+)
+
 /** Name of the printed robot marker in the AR image database. */
 const val MARKER_NAME = "robot"
 
@@ -61,6 +73,8 @@ data class OverlayFrame(
     val debug: String? = null,
     /** Where the 3D step demonstrator stands on screen (for its label). */
     val demo: ScreenPoint? = null,
+    /** The movement being shown right now, at its exact point on screen. */
+    val guide: GuideCue? = null,
     /** While searching: 1 = scanning the floor, 2 = scanning the robot. */
     val scanStep: Int = 0,
     val floorProgress: Float = 0f,
@@ -645,27 +659,193 @@ class ArRenderer(
     private var demoSide = 0f
     private var demoScreen: ScreenPoint? = null
 
+    // ---- step-by-step guidance: the current repair step acted out in AR ----
+
+    /** The current repair step (null when no guidance runs). Set by the screen. */
+    @Volatile var guideStep: com.spatialremoteassist.core.guide.RepairStep? = null
+    @Volatile var guideStepNumber = 0
+    @Volatile var guideStepCount = 0
+    private var shownStep: com.spatialremoteassist.core.guide.RepairStep? = null
+    private var stepStartNs = 0L
+    private var guideCue: GuideCue? = null
+
+    private val motionSeconds = 2.4f
+
+    /** Which motion of the step is playing and how far (0..1, eased), from the step's start. */
+    private fun motionNow(step: com.spatialremoteassist.core.guide.RepairStep): Pair<Int, Float> {
+        val n = step.motions.size.coerceAtLeast(1)
+        val t = (System.nanoTime() - stepStartNs) / 1e9f
+        val cycle = t % (motionSeconds * n)
+        val i = (cycle / motionSeconds).toInt().coerceIn(0, n - 1)
+        val local = (cycle - i * motionSeconds) / motionSeconds
+        // Move for 70% of the slot, then hold so the end position can be seen.
+        val p = (local / 0.7f).coerceIn(0f, 1f)
+        return i to p * p * (3 - 2 * p)
+    }
+
+    private fun xf(m: FloatArray, v: Vec3) = Vec3(
+        m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12],
+        m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13],
+        m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14],
+    )
+
+    private fun xfDir(m: FloatArray, v: Vec3) = Vec3(
+        m[0] * v.x + m[4] * v.y + m[8] * v.z,
+        m[1] * v.x + m[5] * v.y + m[9] * v.z,
+        m[2] * v.x + m[6] * v.y + m[10] * v.z,
+    )
+
+    /** Rotation turning the arrow mesh (which points down, -Y) to point along [d]. */
+    private fun pointAlong(d: Vec3): FloatArray {
+        val len = kotlin.math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z).coerceAtLeast(1e-6f)
+        val nx = d.x / len; val ny = d.y / len; val nz = d.z / len
+        val r = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+        // axis = (-Y) x n = (-nz, 0, nx); angle = acos(-ny)
+        val ax = -nz; val az = nx
+        val axisLen = kotlin.math.sqrt(ax * ax + az * az)
+        if (axisLen < 1e-4f) {
+            if (ny > 0f) Matrix.setRotateM(r, 0, 180f, 1f, 0f, 0f)
+            return r
+        }
+        val angle = Math.toDegrees(kotlin.math.acos((-ny).coerceIn(-1f, 1f).toDouble())).toFloat()
+        Matrix.setRotateM(r, 0, angle, ax / axisLen, 0f, az / axisLen)
+        return r
+    }
+
+    private fun drawArrow(viewProjection: FloatArray, at: Vec3, dir: Vec3, color: FloatArray, alpha: Float, view: FloatArray) {
+        val mesh = pin ?: return
+        val m = ArMath.multiply(ArMath.translation(at), pointAlong(dir))
+        val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, m, 0) }
+        meshProgram.draw(mesh, mvp, m, color, alpha, flat = true, view = view)
+    }
+
+    private fun drawRipple(viewProjection: FloatArray, at: Vec3, model: FloatArray, scale: Float, color: FloatArray, alpha: Float, view: FloatArray) {
+        val ring = highlightRing ?: return
+        val rot = model.copyOf().also { it[12] = 0f; it[13] = 0f; it[14] = 0f }
+        val m = ArMath.multiply(ArMath.translation(at), rot).also { Matrix.scaleM(it, 0, scale, scale, scale) }
+        val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, m, 0) }
+        meshProgram.draw(ring, mvp, m, color, alpha, flat = true, view = view)
+    }
+
+    /** Where the moving part is, relative to its place, for a motion at progress [e]. */
+    private fun partOffset(m: com.spatialremoteassist.core.guide.ArMotion, e: Float): Vec3 {
+        val d = m.dir; val t = m.travelM
+        return when (m.kind) {
+            com.spatialremoteassist.core.guide.MotionKind.LIFT_OUT, com.spatialremoteassist.core.guide.MotionKind.DETACH,
+            com.spatialremoteassist.core.guide.MotionKind.OPEN_LID, com.spatialremoteassist.core.guide.MotionKind.PICK_UP -> d * (t * e)
+            // Comes in from the opposite side and lands in place.
+            com.spatialremoteassist.core.guide.MotionKind.CLICK_IN, com.spatialremoteassist.core.guide.MotionKind.PUSH_IN -> d * (-t * (1 - e))
+            else -> Vec3(0f, 0f, 0f)
+        }
+    }
+
+    /**
+     * The step on the real robot, at the exact points: a see-through copy of the part moving the
+     * way the hands should move it (the real part stays visible), an arrow along the movement, a
+     * ripple where to press or where it clicks; the arc for turning the robot over. Steps done
+     * with a part in the hands play on the 3D model beside the robot instead.
+     */
+    private fun drawGuide(viewProjection: FloatArray, model: FloatArray, eye: FloatArray, view: FloatArray) {
+        val step = guideStep
+        if (step == null || step.motions.isEmpty() || anchor == null) { guideCue = null; shownStep = null; return }
+        if (step !== shownStep) { shownStep = step; stepStartNs = System.nanoTime() }
+        val (i, e) = motionNow(step)
+        val motion = step.motions[i]
+        val seconds = (System.nanoTime() - stepStartNs) / 1e9f
+        val red = floatArrayOf(1f, 0.36f, 0.32f)
+        val teal = floatArrayOf(0.37f, 0.88f, 0.83f)
+        val amber = floatArrayOf(1f, 0.77f, 0.42f)
+        val at = xf(model, motion.at)
+        val dirW = xfDir(model, motion.dir)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        if (!step.inHand) {
+            when (motion.kind) {
+                com.spatialremoteassist.core.guide.MotionKind.PRESS, com.spatialremoteassist.core.guide.MotionKind.SWITCH -> {
+                    // The press lands at 60% of the movement: ripples spread from there.
+                    val r = ((e - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                    drawRipple(viewProjection, at, model, 0.35f + r * 1.2f, amber, (1f - r) * 0.95f, view)
+                    drawRipple(viewProjection, at, model, 0.3f, amber, 0.9f, view)
+                }
+                com.spatialremoteassist.core.guide.MotionKind.LIFT_OUT, com.spatialremoteassist.core.guide.MotionKind.DETACH,
+                com.spatialremoteassist.core.guide.MotionKind.OPEN_LID, com.spatialremoteassist.core.guide.MotionKind.CLICK_IN,
+                com.spatialremoteassist.core.guide.MotionKind.PUSH_IN -> {
+                    val offset = partOffset(motion, e)
+                    val ghost = ArMath.multiply(model, ArMath.translation(offset))
+                    val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, ghost, 0) }
+                    for (mesh in robotMeshes) if (mesh.part == step.part) meshProgram.draw(mesh, mvp, ghost, red, 0.55f, eye = eye, hologram = true, time = seconds)
+                    val tip = xf(model, motion.at + offset + motion.dir * 0.035f)
+                    drawArrow(viewProjection, tip, dirW, red, 0.95f, view)
+                    if (motion.kind == com.spatialremoteassist.core.guide.MotionKind.CLICK_IN && e > 0.95f) {
+                        drawRipple(viewProjection, at, model, 1.4f, teal, 0.8f, view)
+                    }
+                }
+                com.spatialremoteassist.core.guide.MotionKind.FLIP_OVER, com.spatialremoteassist.core.guide.MotionKind.FLIP_BACK -> {
+                    // An arrow travelling over the robot, side to side: "turn it over this way".
+                    val a = (PI * e).toFloat()
+                    val local = Vec3(0.24f * cos(a), 0.09f + 0.22f * sin(a), 0f)
+                    val tangent = Vec3(-sin(a), cos(a), 0f)
+                    drawArrow(viewProjection, xf(model, local), xfDir(model, tangent * -1f), teal, 0.95f, view)
+                    for (k in 0..10) {
+                        val b = (PI * k / 10).toFloat()
+                        if (b > a) break
+                        drawRipple(viewProjection, xf(model, Vec3(0.24f * cos(b), 0.09f + 0.22f * sin(b), 0f)), model, 0.12f, teal, 0.7f, view)
+                    }
+                }
+                com.spatialremoteassist.core.guide.MotionKind.WIPE -> {
+                    val sway = sin(seconds * 6f) * 0.03f
+                    drawRipple(viewProjection, xf(model, motion.at + Vec3(sway, 0.004f, 0f)), model, 0.45f, teal, 0.9f, view)
+                    drawRipple(viewProjection, at, model, 0.8f, teal, 0.35f, view)
+                }
+                com.spatialremoteassist.core.guide.MotionKind.CLEAN, com.spatialremoteassist.core.guide.MotionKind.INSPECT,
+                com.spatialremoteassist.core.guide.MotionKind.PICK_UP, com.spatialremoteassist.core.guide.MotionKind.RESTART,
+                com.spatialremoteassist.core.guide.MotionKind.EMPTY -> {
+                    val pulse = 0.5f + 0.5f * sin(seconds * 4f)
+                    drawRipple(viewProjection, at, model, 0.8f + 0.5f * pulse, red, 0.85f - 0.4f * pulse, view)
+                    if (motion.kind == com.spatialremoteassist.core.guide.MotionKind.PICK_UP) drawArrow(viewProjection, xf(model, motion.at + Vec3(0f, 0.05f + 0.1f * e, 0f)), dirW, red, 0.95f, view)
+                }
+            }
+        }
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        // For the screen: the hand and the step chip at the exact point.
+        val v = lastView; val pr = lastProjection
+        guideCue = if (v != null && pr != null) {
+            val p = ArMath.project(at, v, pr, width, height)
+            val to = ArMath.project(xf(model, motion.at + partOffset(motion, 1f).let { if (it.x == 0f && it.y == 0f && it.z == 0f) motion.dir * 0.05f else it }), v, pr, width, height)
+            GuideCue(p, to, motion.kind, motion.label, e, i, step.motions.size, step.inHand)
+        } else null
+    }
+
     /**
      * The robot's 3D model, 45 cm beside the real one (on the side facing the technician, chosen
-     * once), showing the current step: the part to handle glows red and moves the way the hands
-     * should move it (lifts out, pushes in, wipes), or the whole model turns over.
+     * once), acting out the current step: the part to handle glows red and moves exactly as the
+     * step says (lifted out, opened, emptied, clicked back in) or the whole model turns over.
+     * Steps done with a part in the hands happen here, with the part out of the robot.
      */
     private fun drawDemo(viewProjection: FloatArray, anchorMatrix: FloatArray, eye: FloatArray, seconds: Float) {
-        val cue = demoCue
-        if (cue == null || cue == com.spatialremoteassist.core.guide.ArCue.NONE) { demoScreen = null; return }
+        val step = guideStep
+        if (step == null) { demoScreen = null; return }
         if (demoSide == 0f) {
-            // In the robot's frame, which side is the camera on?
             val inv = ArMath.invert(anchorMatrix) ?: return
             val camLocalX = inv[0] * eye[0] + inv[4] * eye[1] + inv[8] * eye[2] + inv[12]
             demoSide = if (camLocalX >= 0f) 1f else -1f
         }
         val scale = 0.8f
         val base = ArMath.multiply(anchorMatrix, ArMath.translation(Vec3(demoSide * 0.45f, 0f, 0.02f)))
-        val phase = ((seconds % 2.6f) / 2.6f).let { if (it < 0.7f) it / 0.7f else 1f } // move, then hold
-        val ease = phase * phase * (3 - 2 * phase)
-        val flip = cue == com.spatialremoteassist.core.guide.ArCue.FLIP_ROBOT
+        val (i, e) = if (step.motions.isEmpty()) 0 to 0f else motionNow(step)
+        val motion = step.motions.getOrNull(i)
+        val kind = motion?.kind
         var demo = base
-        if (flip) demo = ArMath.multiply(demo, ArMath.multiply(ArMath.translation(Vec3(0f, 0.05f * scale, 0f)), ArMath.multiply(ArMath.rotationZ((PI * ease).toFloat()), ArMath.translation(Vec3(0f, -0.05f * scale, 0f)))))
+        // Turning over: the model rolls about its front-back axis; flipped steps show it upside down.
+        val flipAngle = when {
+            kind == com.spatialremoteassist.core.guide.MotionKind.FLIP_OVER -> PI.toFloat() * e
+            kind == com.spatialremoteassist.core.guide.MotionKind.FLIP_BACK -> PI.toFloat() * (1 - e)
+            step.orientation == RobotOrientation.FLIPPED -> PI.toFloat()
+            else -> 0f
+        }
+        if (flipAngle != 0f) demo = ArMath.multiply(demo, ArMath.multiply(ArMath.translation(Vec3(0f, 0.05f * scale, 0f)), ArMath.multiply(ArMath.rotationZ(flipAngle), ArMath.translation(Vec3(0f, -0.05f * scale, 0f)))))
         demo = demo.copyOf().also { Matrix.scaleM(it, 0, scale, scale, scale) }
         val teal = floatArrayOf(0.37f, 0.88f, 0.83f)
         val red = floatArrayOf(1f, 0.36f, 0.32f)
@@ -677,28 +857,38 @@ class ArRenderer(
             val m = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, sh, 0) }
             meshProgram.draw(sm, m, sh, floatArrayOf(0f, 0f, 0f), 0.6f, shadow = true)
         }
-        val part = demoPart
+        val binParts = setOf(RobotPart.DUSTBIN, RobotPart.FILTER)
+        val pulse = 0.5f + 0.5f * sin(seconds * 5f)
         for (mesh in robotMeshes) {
-            val isPart = part != null && mesh.part == part
-            val offset = if (!isPart) Vec3(0f, 0f, 0f) else when (cue) {
-                com.spatialremoteassist.core.guide.ArCue.PULL_OUT, com.spatialremoteassist.core.guide.ArCue.REMOVE_OBJECT,
-                com.spatialremoteassist.core.guide.ArCue.PRESS_LATCH -> Vec3(0f, 0.06f * ease, -0.05f * ease)
-                com.spatialremoteassist.core.guide.ArCue.PUSH_IN -> Vec3(0f, 0.06f * (1 - ease), -0.05f * (1 - ease))
-                com.spatialremoteassist.core.guide.ArCue.WIPE, com.spatialremoteassist.core.guide.ArCue.CUT_HAIR ->
-                    Vec3(0.012f * sin(seconds * 9f), 0.01f, 0f)
-                else -> Vec3(0f, 0f, 0f)
+            val isPart = mesh.part == step.part || (step.inHand && step.part in binParts && mesh.part in binParts)
+            var offset = Vec3(0f, 0f, 0f)
+            var tilt: FloatArray? = null
+            if (isPart && motion != null) {
+                // In the hands: the bin is out of the robot, held above it; the motion happens there.
+                if (step.inHand && mesh.part in binParts) offset = Vec3(0f, 0.12f, 0f)
+                when (kind) {
+                    com.spatialremoteassist.core.guide.MotionKind.OPEN_LID ->
+                        if (mesh.part == RobotPart.FILTER) offset += Vec3(0f, 0.06f * e, 0f)
+                    com.spatialremoteassist.core.guide.MotionKind.DETACH ->
+                        if (mesh.part == RobotPart.FILTER) offset += Vec3(0f, 0.08f * e, -0.02f * e)
+                    com.spatialremoteassist.core.guide.MotionKind.PUSH_IN ->
+                        if (mesh.part == RobotPart.FILTER) offset += Vec3(0f, 0.08f * (1 - e), 0f)
+                    com.spatialremoteassist.core.guide.MotionKind.EMPTY ->
+                        tilt = ArMath.rotationZ(-(PI / 2.2).toFloat() * e)
+                    else -> if (mesh.part == step.part) offset += partOffset(motion, e)
+                }
             }
-            val mm = ArMath.multiply(demo, ArMath.translation(offset))
+            var mm = ArMath.multiply(demo, ArMath.translation(offset))
+            tilt?.let { t -> mm = ArMath.multiply(mm, ArMath.multiply(ArMath.translation(motion!!.at), ArMath.multiply(t, ArMath.translation(motion.at * -1f)))) }
             val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, viewProjection, 0, mm, 0) }
-            val pulse = 0.5f + 0.5f * sin(seconds * 5f)
             if (isPart) meshProgram.draw(mesh, mvp, mm, red, 0.75f + 0.2f * pulse, eye = eye, hologram = true, time = seconds)
-            else meshProgram.draw(mesh, mvp, mm, teal, 0.3f, eye = eye, hologram = true, time = seconds)
+            else meshProgram.draw(mesh, mvp, mm, teal, 0.28f, eye = eye, hologram = true, time = seconds)
         }
         GLES20.glDepthMask(true)
         GLES20.glDisable(GLES20.GL_BLEND)
         val v = lastView; val pr = lastProjection
         if (v != null && pr != null) {
-            val top = ArMath.multiply(base, ArMath.translation(Vec3(0f, 0.2f, 0f)))
+            val top = ArMath.multiply(base, ArMath.translation(Vec3(0f, 0.26f, 0f)))
             demoScreen = ArMath.project(Vec3(top[12], top[13], top[14]), v, pr, width, height)
         }
     }
@@ -983,8 +1173,12 @@ class ArRenderer(
             drawRealRobotGuides(viewProjection, anchorMatrix, view, seconds, model, floatArrayOf(camera.pose.tx(), camera.pose.ty(), camera.pose.tz()))
         }
 
-        // Drawings lie on real surfaces; depth noise there only makes them flicker.
+        // Step-by-step repair guidance acted out on the robot.
         meshProgram.depth = null
+        runCatching { drawGuide(viewProjection, model, floatArrayOf(camera.pose.tx(), camera.pose.ty(), camera.pose.tz()), view) }
+            .onFailure { android.util.Log.w("ArRenderer", "Guide drawing failed", it) }
+
+        // Drawings lie on real surfaces; depth noise there only makes them flicker.
         drawSketches(viewProjection, view, seconds)
 
         val orientation = targetOrientation
@@ -1009,7 +1203,7 @@ class ArRenderer(
             aligning -> "Drag to move · twist with two fingers so the arrow points to the robot's front · then Lock"
             else -> null
         }
-        _overlay.value = OverlayFrame(TrackingUi.PLACED, placedHint, parts, hidden, markPoints, centre, flipping, hud, demo = demoScreen)
+        _overlay.value = OverlayFrame(TrackingUi.PLACED, placedHint, parts, hidden, markPoints, centre, flipping, hud, demo = demoScreen, guide = guideCue)
     }
 
     private fun blend(on: Boolean) {

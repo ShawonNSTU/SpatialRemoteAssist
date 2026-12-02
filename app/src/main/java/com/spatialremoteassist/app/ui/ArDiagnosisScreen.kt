@@ -136,6 +136,10 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
         renderer.marks = annotations.associate { it.id to it.point }
         renderer.demoCue = fix?.step?.cue
         renderer.demoPart = focus
+        val activeFix = fix?.takeIf { it.status != FixStatus.DONE }
+        renderer.guideStep = activeFix?.step
+        renderer.guideStepNumber = activeFix?.stepNumber ?: 0
+        renderer.guideStepCount = activeFix?.stepCount ?: 0
     }
     val sketches = session?.state?.sketches.orEmpty()
     val driveReset by vm.driveReset.collectAsState()
@@ -208,6 +212,7 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         onSize = { overlaySize = it },
                         stream = streamLabels,
                     )
+                    overlay.guide?.let { g -> if (!g.inHand) GuideHand(g) }
                     if (overlay.tracking == TrackingUi.SEARCHING) {
                         ScanReticle(found = overlay.hint?.contains("found") == true)
                         ScanSteps(overlay.scanStep, overlay.floorProgress, overlay.robotProgress, Modifier.align(Alignment.TopCenter).padding(top = 130.dp))
@@ -310,7 +315,31 @@ fun ArDiagnosisScreen(vm: AssistViewModel, onBack: () -> Unit) {
                         TextButton(onClick = vm::clearLastResult) { Text("OK", color = Palette.Warn) }
                     }
                 }
+                val guideNotice by vm.guideNotice.collectAsState()
+                guideNotice?.let { n ->
+                    Text(
+                        n, color = Palette.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x1F5EE0D3)).padding(12.dp),
+                    )
+                }
+                val offer by vm.guideOffer.collectAsState()
                 val f = fix
+                val offered = offer
+                if (f == null && offered != null) {
+                    // The expert marked a part: offer its steps, shown in AR.
+                    val procedure = com.spatialremoteassist.core.guide.RepairProcedures.forPart(offered)
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0x26FF5A52)).padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Expert marked the ${offered.displayName.lowercase()}", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                        procedure?.let { Text("${it.title} · ${it.steps.size} steps, shown on the robot in AR", color = Palette.Muted, fontSize = 13.sp) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SecondaryButton("Not now", vm::dismissGuideOffer, Modifier.weight(1f))
+                            PrimaryButton("Show me how", vm::acceptGuideOffer, Modifier.weight(2f), icon = Icons.Filled.PlayArrow)
+                        }
+                    }
+                }
                 if (f == null) DiagnosisSheet(vm, diagnosis, sessionActive = session != null)
                 else FixSheet(vm, f)
             }
@@ -375,6 +404,8 @@ fun overlayLabels(
         val s = byPart[part] ?: return@forEach
         val isFocus = part == focus
         if (fix != null && !isFocus) return@forEach
+        // While a movement is being shown, its own label (below) names what to do.
+        if (isFocus && frame.guide != null) return@forEach
         val underneath = part in frame.hidden
         val priority = when {
             isFocus -> 0
@@ -394,6 +425,15 @@ fun overlayLabels(
     val h = frame.hud
     if (hud != null && h != null && h.visible && !frame.flipping) {
         labels += OverlayLabel(h.x / width, h.y / height, hud.first, argb(hud.second), false, 3, "hud")
+    }
+    // The movement being shown, pinned to its exact point (or to the model, for in-hand steps).
+    val g = frame.guide
+    if (fix != null && g != null) {
+        val where = if (g.inHand) frame.demo else g.at
+        if (where != null && where.visible) {
+            val count = if (g.count > 1) "${g.index + 1}/${g.count} · " else ""
+            labels += OverlayLabel(where.x / width, where.y / height, count + g.label, argb(Palette.Fault), true, 0, "guide")
+        }
     }
     // The 3D demonstrator beside the robot, acting out the current step.
     val d = frame.demo
@@ -668,6 +708,21 @@ private fun FixSheet(vm: AssistViewModel, f: GuidedFixState) {
             Text(f.step.instruction, color = Palette.Muted, fontSize = 14.sp, lineHeight = 21.sp)
         }
     }
+    // The movements the AR is acting out, in order.
+    if (f.step.motions.isNotEmpty()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            f.step.motions.forEachIndexed { i, m ->
+                if (i > 0) Text("→", color = Palette.Faint, fontSize = 13.sp)
+                Text(
+                    m.label, color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0x1F5EE0D3)).padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+    if (f.step.inHand) Text("Off the robot: follow the 3D model beside it.", color = Palette.Muted, fontSize = 12.sp)
+    f.step.caution?.let { Text("⚠ $it", color = Palette.Warn, fontSize = 12.sp, lineHeight = 17.sp) }
+    if (f.step.source.isNotBlank()) Text("Source: ${f.step.source}", color = Palette.Faint, fontSize = 11.sp, lineHeight = 15.sp)
     f.message?.let {
         val ok = f.status == FixStatus.VERIFYING
         Row(
@@ -851,6 +906,51 @@ private fun RecordForSupport(renderer: ArRenderer, modifier: Modifier = Modifier
         Text(
             when { left > 0 -> "Recording · ${left}s"; saving -> "Saving…"; else -> "Record for support" },
             color = Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+/**
+ * An animated hand at the exact point of the current movement: it comes down and presses
+ * (buttons, the emergency switch), lifts the part along its way out, or pushes it in until it
+ * clicks. Drawn over the AR view; the 3D ghost part and arrow show the same movement in the room.
+ */
+@Composable
+private fun GuideHand(g: com.spatialremoteassist.app.ar.GuideCue) {
+    if (!g.at.visible) return
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val kind = g.kind
+    val press = kind == com.spatialremoteassist.core.guide.MotionKind.PRESS || kind == com.spatialremoteassist.core.guide.MotionKind.SWITCH
+    val moves = kind in setOf(
+        com.spatialremoteassist.core.guide.MotionKind.LIFT_OUT, com.spatialremoteassist.core.guide.MotionKind.DETACH,
+        com.spatialremoteassist.core.guide.MotionKind.OPEN_LID, com.spatialremoteassist.core.guide.MotionKind.PICK_UP,
+        com.spatialremoteassist.core.guide.MotionKind.CLICK_IN, com.spatialremoteassist.core.guide.MotionKind.PUSH_IN,
+    )
+    if (!press && !moves && kind != com.spatialremoteassist.core.guide.MotionKind.WIPE) return
+    val p = g.progress
+    val lift = with(density) { 46.dp.toPx() }
+    val (x, y) = when {
+        // Down onto the point, press at ~60%, hold.
+        press -> g.at.x to g.at.y - lift * (1f - (p / 0.6f).coerceIn(0f, 1f))
+        moves -> {
+            val inward = kind == com.spatialremoteassist.core.guide.MotionKind.CLICK_IN || kind == com.spatialremoteassist.core.guide.MotionKind.PUSH_IN
+            // The hand carries the part: from its place out along the way (or in, to its place).
+            val k = if (inward) p else p
+            val fx = if (inward) g.to.x + (g.at.x - g.to.x) * k else g.at.x + (g.to.x - g.at.x) * k
+            val fy = if (inward) g.to.y + (g.at.y - g.to.y) * k else g.at.y + (g.to.y - g.at.y) * k
+            fx to fy
+        }
+        else -> g.at.x + kotlin.math.sin(System.nanoTime() / 1e9f * 6f) * with(density) { 18.dp.toPx() } to g.at.y
+    }
+    val pressed = press && p >= 0.6f
+    val emoji = if (press) "👇" else "✋"
+    val size = 40.sp
+    Box(Modifier.fillMaxSize()) {
+        Text(
+            emoji, fontSize = size,
+            modifier = Modifier
+                .offset { androidx.compose.ui.unit.IntOffset((x - with(density) { 20.dp.toPx() }).toInt(), (y - with(density) { 44.dp.toPx() }).toInt()) }
+                .scale(if (pressed) 0.88f else 1f),
         )
     }
 }
