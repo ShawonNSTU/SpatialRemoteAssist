@@ -130,4 +130,33 @@ class GuidanceTest {
         assertEquals(room.state.guidance, back.state.guidance)
         assertEquals(42L, back.state.guidance.statusAtMs) // the host's clock
     }
+
+    private fun SessionState.guide(cmd: GuideCommand, from: String) = apply(Envelope(from, 7L, SessionMessage.Guide(cmd)))
+
+    @Test
+    fun `the expert's marks disappear everywhere once the last step is re-tested and passes`() {
+        val mark = com.spatialremoteassist.core.session.Annotation("a1", "e", com.spatialremoteassist.core.model.Vec3(0f, 0f, 0f), null, "Cable here")
+        var s = SessionState()
+            .apply(Envelope("e", 1, SessionMessage.Join(Participant("e", E, "Expert"))))
+            .apply(Envelope("t", 1, SessionMessage.Join(Participant("t", T, "Tech"))))
+            .apply(Envelope("e", 2, SessionMessage.Annotate(mark)))
+        val last = com.spatialremoteassist.core.guide.RepairProcedures.byId("clear-obstruction")!!.steps.lastIndex
+        // An earlier step confirmed: the marks stay.
+        val p0 = GuideCommand.Push(id(), "clear-obstruction", 0)
+        s = s.guide(p0, "e").guide(GuideCommand.Accept(id(), p0.id), "t").guide(GuideCommand.Done(id(), p0.id), "t").guide(GuideCommand.Confirm(id(), p0.id), "e")
+        assertEquals(1, s.annotations.size)
+        // The last step's robot re-test fails: still there, even if the expert confirms anyway.
+        val p = GuideCommand.Push(id(), "clear-obstruction", last)
+        var failed = s.guide(p, "e").guide(GuideCommand.Accept(id(), p.id), "t").guide(GuideCommand.Done(id(), p.id), "t")
+        assertEquals(GuideStatus.CHECKING, failed.guidance.status)
+        failed = failed.guide(GuideCommand.RobotCheck(id(), p.id, false, "Still blocked"), "t").guide(GuideCommand.Confirm(id(), p.id), "e")
+        assertEquals(GuideStatus.CONFIRMED, failed.guidance.status)
+        assertEquals(1, failed.annotations.size)
+        // The re-test passes: the marks are gone for every device applying the same messages.
+        s = s.guide(p, "e").guide(GuideCommand.Accept(id(), p.id), "t").guide(GuideCommand.Done(id(), p.id), "t")
+            .guide(GuideCommand.RobotCheck(id(), p.id, true, ""), "t")
+        assertEquals(GuideStatus.CONFIRMED, s.guidance.status)
+        assertTrue(s.annotations.isEmpty() && s.sketches.isEmpty())
+        assertTrue(s.guidance.log.any { it.text.contains("marks cleared") })
+    }
 }

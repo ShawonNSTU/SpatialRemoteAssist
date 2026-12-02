@@ -212,6 +212,7 @@ class ScreenshotTest {
         expert.confirmStep()
         waitFor { tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.CONFIRMED }
 
+        assertEquals(1, expert.session.value!!.state.annotations.size) // still needed until the fix is verified
         // Step 3 the robot can check itself: restarting it confirms the fix, no expert tap needed.
         expert.pushNextStep()
         waitFor { tech.guidance.value?.stepIndex == 2 && tech.guidance.value?.status == com.spatialremoteassist.core.session.GuideStatus.PUSHED }
@@ -223,6 +224,10 @@ class ScreenshotTest {
         assertEquals(setOf(0, 1, 2), expert.g().confirmedSteps.toSet())
         assertSameView(tech, expert)
         assertTrue(expert.g().log.any { it.text.contains("robot", ignoreCase = true) })
+        // Fixed and re-tested: the expert's marks are gone from both screens.
+        waitFor { tech.session.value?.state?.annotations?.isEmpty() == true && expert.session.value?.state?.annotations?.isEmpty() == true }
+        assertTrue(tech.session.value!!.state.annotations.isEmpty() && tech.session.value!!.state.sketches.isEmpty())
+        assertTrue(expert.session.value!!.state.annotations.isEmpty() && expert.session.value!!.state.sketches.isEmpty())
         shoot("9-expert-all-steps-done") { SessionDashboardScreen(expert) {} }
         expert.leaveSession(); tech.leaveSession()
     }

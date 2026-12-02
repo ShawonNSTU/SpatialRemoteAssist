@@ -219,7 +219,16 @@ data class SessionState(
         is SessionMessage.ActionResult -> copy(lastResult = m)
         is SessionMessage.Chat -> copy(chat = (chat + ChatLine(e.from, m.text, e.sentAtMs)).takeLast(50))
         is SessionMessage.MarkRequest, is SessionMessage.RtcSignal, is SessionMessage.GuideRequest, SessionMessage.CallRequest -> this
-        is SessionMessage.Guide -> copy(guidance = guidance.apply(m.command, participant(e.from)?.role, e.sentAtMs))
+        is SessionMessage.Guide -> {
+            val next = guidance.apply(m.command, participant(e.from)?.role, e.sentAtMs)
+            // The repair is finished and checked: the problem marks are no longer needed, on any screen.
+            if (next.resolvedBy(guidance) && (annotations.isNotEmpty() || sketches.isNotEmpty()))
+                copy(
+                    guidance = next.copy(log = next.log + GuideEvent(e.sentAtMs, null, "Fix verified: problem marks cleared")),
+                    annotations = emptyList(), sketches = emptyList(),
+                )
+            else copy(guidance = next)
+        }
     }
 
     fun participant(id: String) = participants.firstOrNull { it.id == id }

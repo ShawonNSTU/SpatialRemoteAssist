@@ -330,6 +330,14 @@ class AssistViewModel(app: Application) : AndroidViewModel(app) {
                             log("Done: ${f.step.title.lowercase().replaceFirstChar { it.uppercase() }}")
                             if (f.step.verification == com.spatialremoteassist.core.guide.Verification.DEVICE_RESTART) log("Robot restarted and is cleaning normally")
                             else log("${f.procedure.title}: robot check passed")
+                            // Fixed and re-tested on the technician's own: clear the problem marks everywhere.
+                            if (_role.value == Role.OWNER_PHONE && guidance.value?.active != true) {
+                                val st = _session.value?.state?.value
+                                if (st != null && (st.annotations.isNotEmpty() || st.sketches.isNotEmpty())) {
+                                    _session.value?.send(SessionMessage.ClearAnnotations)
+                                    log("Fix verified: problem marks cleared")
+                                }
+                            }
                         }
                         if (f.status == FixStatus.RETRY && prev.status != FixStatus.RETRY) log("Check failed: ${f.message ?: ""}")
                     }

@@ -79,6 +79,18 @@ data class GuidanceState(
         procedureId?.let { RepairProcedures.byId(it) }?.steps?.getOrNull(index)?.title
 
     /** Applies [cmd] sent by a participant with [role] at [atMs]; anything not allowed is refused. */
+    /**
+     * True when this change finished the repair: the procedure's last step was just confirmed
+     * after it went well (the robot's re-test passed, or the technician did it and the expert
+     * agreed). "Confirm anyway" after a failed check or a request for help doesn't count.
+     */
+    fun resolvedBy(before: GuidanceState): Boolean {
+        val procedure = procedureId?.let { RepairProcedures.byId(it) } ?: return false
+        if (status != GuideStatus.CONFIRMED || stepIndex != procedure.steps.lastIndex) return false
+        if (before.status == GuideStatus.CONFIRMED && before.pushId == pushId) return false
+        return before.pushId == pushId && (before.status == GuideStatus.CHECKING || before.status == GuideStatus.DONE)
+    }
+
     fun apply(cmd: GuideCommand, role: Role?, atMs: Long): GuidanceState {
         if (cmd.id in handled) return this
         val expert = role == Role.EXPERT
